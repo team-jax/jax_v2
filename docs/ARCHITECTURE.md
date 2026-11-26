@@ -23,7 +23,7 @@
                          ak45_node       finger_node      servo_node     vision_node ◀── RealSense
                         (프리셋·가상각) (프리셋·압력)   (프리셋·가상각)   (/vision/cube)
                               │ ▲             │ ▲             │
-              /can/ak45/command│ │feedback     │ │pressure      │ /can/servo/command
+              /can/ak45/command│ │feedback     │ │pressure_raw  │ /can/servo/command
                 (모터 각도)    ▼ │             ▼ │              ▼
                          ┌─────────────────────── can_node ───────────────────────┐
                          │  SocketCAN 소켓을 가진 유일한 프로세스. 인코딩·검증·감시   │
@@ -168,9 +168,10 @@ v1 대비 고칠 점 (`can_node`에 반영):
 | `/can/ak45/command` | `jax_interfaces/MotorCommand` (번호, **모터 각도 °**) | ak45_node → |
 | `/can/ak45/feedback` | `jax_interfaces/Ak45Feedback` (번호별 모터 각도, 속도, 전류, 온도, 에러, 수신 시각) | → ak45_node, init_service |
 | `/can/servo/command` | `jax_interfaces/MotorCommand` (서보 번호, **서보 각도 °**) | finger_node, servo_node → |
-| `/can/pressure` | `jax_interfaces/Pressure` (원시 값 6개, 수신 시각) | → finger_node |
+| `/can/pressure_raw` | `jax_interfaces/PressureRaw` (0x006 데이터 그대로, 해석은 finger_node. TODO #1) | → finger_node |
+| `/can/command_result` | `jax_interfaces/CommandResult` (명령마다 1개: 형식 통과 여부, 실제로 보낸 id, 이유) | → 장치 노드, robot_service |
 | `/can/status` | `diagnostic_msgs/DiagnosticArray` | → 모두 |
-| `/can/arm` | `std_srvs/SetBool` | init_service → |
+| `/can/arm` | `std_srvs/Trigger` (무장만. 해제 기능은 두지 않는다: 실수로 해제하면 팔이 떨어진다) | init_service → |
 | `/can/estop` | `std_srvs/Trigger` | robot_service, 사람 → |
 
 ### 5.2 `ak45_node` / `finger_node` / `servo_node` [요구 + 세부 제안]
@@ -220,7 +221,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 3. 모터가 멈춰 있는지 확인한다(속도 ≈ 0, 일정 시간 동안 위치 변화 < 0.2°).
 4. 피드백 N개를 평균해 프리셋을 정한다 → `ak45_node/set_preset`. 해상도는 0.1°다.
 5. 서보 프리셋을 설정 파일에서 읽는다 → `finger_node`, `servo_node`의 `set_preset`.
-6. `/can/arm`(true)을 부른다. **첫 AK45 명령은 현재 위치(로봇 0°)**라서 팔이 움직이지 않는다.
+6. `/can/arm`을 부른다. **첫 AK45 명령은 현재 위치(로봇 0°)**라서 팔이 움직이지 않는다.
 7. 서보를 시작 자세로 보낸다. 서보는 현재 위치를 몰라서 첫 명령에 한 번에 점프한다. 사람이 지켜보는 상태에서 한다.
 8. `vision_node`가 큐브를 보고 있는지 확인한다(선택).
 
@@ -291,12 +292,22 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ---
 
-## 6. 인터페이스 패키지 `jax_interfaces` [제안]
+## 6. 인터페이스 패키지 `jax_interfaces`
+
+구현됨(계획 1): `src/jax_interfaces/msg/`
 
 ```
-msg/MotorCommand.msg     uint8[] id, float64[] angle_deg
-msg/Ak45Feedback.msg     header, uint8[] id, float64[] position_deg, speed_erpm, current_a, int8[] temperature_c, uint8[] error, bool[] fresh
-msg/Pressure.msg         header, uint16[6] raw, float32[6] adc01, float32[6] force_n
+msg/MotorCommand.msg     header, uint8[] id, float64[] angle_deg          (모터 기준 °, header.stamp가 명령 식별자)
+msg/CommandResult.msg    header(명령의 것), string target, bool accepted, uint8[] sent_id, string reason
+msg/Ak45Feedback.msg     header, uint8[] id, float64[] position_deg, speed_erpm, current_a, int8[] temperature_c,
+                         uint8[] error, float64[] age_s, bool[] commandable
+msg/PressureRaw.msg      header, uint8[] data                              (0x006 그대로)
+```
+
+계획 2–6에서 정의 [제안]:
+
+```
+msg/Pressure.msg         header, float32[6] adc01, float32[6] force_n     (finger_node가 발행)
 msg/CubeState.msg        header, geometry_msgs/Point position, float64 yaw_deg, bool valid, float32 confidence
 srv/Init.srv             --- bool success, string message, float64[] ak45_preset_deg
 srv/SetPreset.srv        float64[] preset_deg (비면 현재 값 측정) --- bool success, string message
@@ -314,7 +325,9 @@ action/Grasp.action      (목표 없음 또는 큐브 지정) --- bool success, 
 - 레포 구성:
 
 ```
-docker/Dockerfile, docker/compose.yaml
+docker/Dockerfile
+scripts/docker.sh        build | dev(호스트 네트워크) | test(자체 네트워크 + NET_ADMIN, vcan0)
+scripts/build.sh, scripts/test.sh   컨테이너 안에서 colcon build / test (산출물은 볼륨 jax_build:/build)
 src/jax_interfaces/      msg·srv·action (ament_cmake)
 src/jax_can/             can_node (C++)
 src/jax_devices/         ak45_node, finger_node, servo_node (Python)
@@ -327,7 +340,8 @@ models/robot_v3/         URDF_1109 + 메시 (JaxIsaacLab에서 복사, 가져옴
 docs/ARCHITECTURE.md
 ```
 
-- 시험: 호스트에 `vcan0`를 만들어 `can_node`를 시험한다. v1처럼 AK45 시뮬레이터(피드백 50 Hz)를 쓴다.
+- 시험: `scripts/docker.sh test scripts/test.sh` — 테스트 컨테이너의 자체 네트워크에 `vcan0`를 만들어 시험한다(호스트 네트워크는 건드리지 않음). v1처럼 가짜 AK45(피드백 50 Hz)를 쓴다.
+- `docker compose` 플러그인이 이 PC에 없어서(2026-11-26) compose 파일 대신 `scripts/docker.sh`를 쓴다.
 
 ## 8. 안전 규칙 요약
 
