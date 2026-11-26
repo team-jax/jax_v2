@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- JAX robot model: robot_v3 (URDF_1109, task URDF, unchanged) + Intel RealSense D435.
+     The camera pose lives here and only here (docs/ARCHITECTURE.md §5.3): the simulator,
+     vision_node (via TF) and RViz all read it from this model. -->
+<robot name="jax" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="$(find jax_description)/urdf/jax_v3_body.xacro"/>
+  <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro"/>
+
+  <!-- PROVISIONAL camera pose (docs/TODO.md #3): mount point of CAMERA.md (doc world
+       (0, 0.1277, 1.2005) = base_link (-0.1177, 0, 1.2055)), turned to look at the cube range
+       centre (doc world (-0.345, 0.26, 0.76) = base_link (-0.25, -0.345, 0.765)):
+       pitch 50.0 deg down, yaw -110.98 deg. Replace with the measured pose. -->
+  <xacro:sensor_d435 parent="base_link" name="camera" use_nominal_extrinsics="true">
+    <origin xyz="-0.1177 0 1.2055" rpy="0 0.8728 -1.9370"/>
+  </xacro:sensor_d435>
+</robot>

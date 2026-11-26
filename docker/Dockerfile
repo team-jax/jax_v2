@@ -8,6 +8,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-pytest \
         ros-jazzy-ament-cmake-gtest \
         ros-jazzy-ament-cmake-pytest \
+        ros-jazzy-xacro \
+        ros-jazzy-realsense2-description \
+        ros-jazzy-robot-state-publisher \
+        ros-jazzy-urdfdom-py \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /ws
