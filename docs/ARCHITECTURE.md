@@ -1,0 +1,353 @@
+# JAX v2 ROS 2 아키텍처 (초안, 확인 대기)
+
+> 작성 2026-11-26. 사용자 요구사항을 정리한 문서이며 **아직 승인 전**이다.
+> 표기: **[요구]** 사용자가 정한 것 / **[제안]** 내가 제안한 것(승인 필요) / 미정 항목은 [`TODO.md`](TODO.md).
+> 참고: v1 = `team-jax/jax_ros2`, 모델 = `team-jax/JaxIsaacLab/artifacts/deploy_2026-11-05`(이하 "모델 README").
+
+---
+
+## 1. 목표와 범위
+
+- 사용자가 "잡기"를 명령하면 카메라로 큐브를 찾고, 모델(정책 + 스크립트 체인)로 집어 올려 ㄴ자 자세에서 넘겨줄 상태까지 간다. **[요구]**
+- 모든 노드는 ROS 2 Jazzy 도커 컨테이너에서 실행한다. **[요구]**
+- 하드웨어: AK45-36 4개(팔), 서보 10개(손목·손가락, STM32가 PWM으로 변환), 압력 센서 6개(STM32), Intel RealSense 뎁스 카메라 1대.
+
+## 2. 전체 구성
+
+```
+                         ┌──────────────────────── robot_service ────────────────────────┐
+  사용자 ──Grasp 명령──▶ │ 상태머신(체인) + 모델(grasp_lift_25550) + 조회표 + 순운동학/IK │
+                         └───┬───────────────┬──────────────┬───────────────▲─────────────┘
+                 /ak45/command│  /finger/command│  /servo/command│   상태·큐브    │
+                 (로봇 각도)  ▼  (로봇 각도)    ▼  (로봇 각도)   ▼               │
+                         ak45_node       finger_node      servo_node     vision_node ◀── RealSense
+                        (프리셋·가상각) (프리셋·압력)   (프리셋·가상각)   (/vision/cube)
+                              │ ▲             │ ▲             │
+              /can/ak45/command│ │feedback     │ │pressure      │ /can/servo/command
+                (모터 각도)    ▼ │             ▼ │              ▼
+                         ┌─────────────────────── can_node ───────────────────────┐
+                         │  SocketCAN 소켓을 가진 유일한 프로세스. 인코딩·검증·감시   │
+                         └──────────────────────────┬─────────────────────────────┘
+                                                    │ can0 (1 Mbps)
+                            AK45 ×4 (확장 ID)  ·  STM32 (표준 ID) → 서보 10 + 압력 6
+
+  init_service ──(/init 서비스)──▶ ak45_node·finger_node·servo_node·can_node 프리셋/활성화
+```
+
+| 노드 | 역할 | 근거 |
+|---|---|---|
+| `can_node` | 실제 SocketCAN 제어. 안정성 최우선 | [요구] |
+| `ak45_node` | AK45 4개: 프리셋(현재 모터 각도 = 로봇 0°)과 가상 각도 | [요구] |
+| `finger_node` | 손가락 서보: 프리셋과 가상 각도. 압력 센서도 여기서 올림 | [요구], 압력 담당은 [제안] |
+| `servo_node` | 손목 서보: 프리셋과 가상 각도 | [요구] |
+| `vision_node` | RealSense로 책상 위 큐브의 x, y, z, orient | [요구] |
+| `init_service` | 각 모터의 현재 각도를 0°로 보고 시작 준비 | [요구] |
+| `robot_service` | 잡기 명령 대기 → 로봇 상태·큐브·모델 반환값 조율 | [요구], 모델을 이 노드 안에서 실행 [요구(검토 중이라 하심)] |
+
+### 2.1 계층을 나눈 이유 [제안]
+
+| 계층 | 아는 것 | 모르는 것 |
+|---|---|---|
+| `can_node` | CAN ID, 바이트 배치, 모터 기준 각도 범위, 버스 상태 | 프리셋, 로봇 각도 |
+| `ak45/finger/servo_node` | 프리셋, 부호, 로봇 각도 ↔ 모터 각도 변환, 관절 한계 | CAN 바이트 |
+| `robot_service` | 체인, 모델, 관측·행동, 좌표계 | 모터 종류, 프리셋 |
+
+프로토콜 지식은 `can_node`에만, 각도 기준은 장치 노드에만 둔다. 그래서 어느 한쪽을 고쳐도 다른 쪽을 건드리지 않는다.
+
+---
+
+## 3. 각도 체계
+
+세 가지 각도를 구분한다. **[요구: 프리셋과 가상 각도]**
+
+| 이름 | 뜻 | 단위 | 어디서 쓰나 |
+|---|---|---|---|
+| 모터 각도 `m` | 모터가 CAN으로 주고받는 값. AK45는 **전원이 켜진 위치가 0°** | ° | `can_node` ↔ 장치 노드 |
+| 프리셋 `p` | 로봇 0°일 때의 모터 각도 | ° | 장치 노드 내부 |
+| 로봇 각도 `q` (가상 각도) | 모델 README의 관절 각도(문서 부호 규약) | rad (토픽), ° (로그) | 장치 노드 ↔ `robot_service` |
+
+```
+q = sign · (m − p)          # 피드백 → 로봇 각도
+m = p + sign · q            # 로봇 각도 → 명령
+```
+
+- **AK45:** `p`는 `init_service`가 실행 중에 잰다(피드백 평균). 전원을 끄면 사라지므로 전원을 켤 때마다 init을 한다.
+- **서보:** 피드백이 없어서 실행 중에 잴 수 없다. `p`는 설정 파일의 고정 보정값(v1의 `zero_deg`)이고, 서보의 "현재 각도"는 **마지막으로 보낸 값**이다.
+- `sign`: 실물 모터 방향과 모델 규약이 반대인 관절은 −1이다. 값은 v1을 따른다(§4.3).
+- **범위 검사는 두 번 한다.**
+  - 장치 노드: 로봇 각도 `q`를 관절 한계(모델 README 5.1)로 검사한다.
+  - `can_node`: 모터 각도 `m`을 프로토콜 한계로 검사한다(AK45 ±360°, 서보 0–180°).
+  - 둘 다 넘으면 **자르지 않고 거부**한다. v1 라이브러리는 아무 경고 없이 잘랐는데, 프리셋이 있으면 의도와 전혀 다른 위치로 가기 때문이다.
+- AK45의 모터 쪽 원점 설정 명령(모드 5, SET_ORIGIN)은 쓰지 않는다. 소프트웨어 프리셋은 모터에 아무것도 쓰지 않아 되돌리기 쉽다. **[제안]**
+
+---
+
+## 4. CAN 프로토콜 (사용자 제공 + v1 확인)
+
+| 항목 | AK45 (팔 4개) | 서보 (손목·손가락 10개) | 압력 센서 |
+|---|---|---|---|
+| 받는 쪽 | 모터가 직접 | STM32 → PWM | STM32가 보냄 |
+| 프레임 | 확장 29비트 | 표준 11비트 | 표준 11비트 |
+| 명령 ID | `(4 << 8) \| 번호` = 0x401–0x404 | 0x005 | — |
+| 명령 데이터 | int32 빅엔디언, 각도 × 10000 | `[서보 번호][각도×10 H][L]`, 0–1800 | — |
+| 피드백 ID | `(0x29 << 8) \| 번호` = 0x2901–0x2904 | 없음 | 0x006, 100 ms마다 6바이트 |
+| 피드백 데이터 | int16 위치 × 0.1°, int16 속도 × 10 ERPM, int16 전류 × 0.01 A, int8 온도, uint8 에러 | — | 바이트 배치 미정 → [TODO](TODO.md) #1 |
+| 예 | `cansend can0 00000401#000DBBA0` (1번 90°) | `cansend can0 005#030320` (3번 80°) | |
+
+v1 대비 고칠 점 (`can_node`에 반영):
+1. AK45 각도 인코딩은 **double로 계산하고 반올림**한다. v1은 float로 계산한 뒤 버림을 해서 실측으로 10°가 99981(9.998°)로 나갔다.
+2. 수신은 `poll()`에 타임아웃을 두어 종료 신호에 항상 깨어나게 한다. v1은 블로킹 `read`라서 피드백이 끊긴 상태에서는 종료되지 않았다.
+3. 실제로 있는 ID(AK45 1–4)에만 보낸다. v1은 종료할 때 ID 1–6에 브레이크를 보냈다.
+4. 버스 에러 프레임을 받아서 bus-off, error-passive, ACK 에러를 감시한다(v1 `ak45_can`과 같다).
+
+### 4.1 서보 번호 [요구: v1 표 그대로, 2026-11-26]
+
+| 서보 번호 | v1 이름 | 모델(Isaac) 관절 | 담당 노드 |
+|---|---|---|---|
+| 0, 1 | F1_1, F1_2 | 7, 10 (손가락 1 첫·둘째 마디) | finger_node |
+| 2, 3 | F2_1, F2_2 | 8, 11 (손가락 2) | finger_node |
+| 4, 5 | F3_1, F3_2 | 12, 13 (엄지) | finger_node |
+| 6 | F_ROT | 9 (RotationBody, MG90S) | servo_node |
+| 7 | W_X | 6 (손 비틀기, MG996R) | servo_node |
+| 8 | W_YAW | 5 (손목 피치, 20 kgf·cm) | servo_node |
+| 9 | W_PITCH | 4 (아래팔 롤, 40 kgf·cm) | servo_node |
+
+- 근거: v1 `calibration.json`(팀 이름 = 자식 링크 기준)을 모델 README 5.1의 대응표로 옮겼다.
+- 실물 첫 시험 때 서보 번호마다 작은 각도를 보내 축이 맞는지 확인한다(모델 README 13.16).
+
+### 4.2 AK45 번호 [요구: v1 표 그대로, 2026-11-26]
+
+| AK45 번호 | v1 이름 | 모델(Isaac) 관절 |
+|---|---|---|
+| 1 | shoulder_roll | 0 어깨 피치 |
+| 2 | shoulder_yaw | 1 어깨 롤 (부호 반대) |
+| 3 | upper_arm_roll | 2 어깨 요 |
+| 4 | elbow | 3 팔꿈치 |
+
+### 4.3 회전 방향(부호)과 영점 [요구: v1 참고, 2026-11-26]
+
+부호는 v1 `arm_control/calibration.json` 값을 그대로 `config/joints.yaml`에 옮긴다.
+
+| 모터 | 관절 (Isaac) | sign (v1) | 영점 |
+|---|---|---|---|
+| AK45 1–4 | 0–3 | 전부 +1 | 프리셋 (init이 실행 중에 잼) |
+| 서보 0–9 | 4–13 | 전부 +1 | v1 `zero_deg` = 90° (전부) |
+
+- v1 값은 전부 `verified: false`다. 실물 확인은 [TODO](TODO.md)에 있다.
+
+---
+
+## 5. 노드 상세
+
+### 5.1 `can_node` — 안정성 최우선 **[제안: C++(rclcpp)]**
+
+- **SocketCAN 소켓은 이 프로세스 하나만 연다.** v1과 같이 파일 잠금으로 이중 실행을 막는다.
+- **수신:** 0x2901–0x2904(확장)와 0x006(표준)만 받는다(커널 필터). 나머지는 버린다.
+- **송신 허용 목록:** 확장 0x401–0x404, 표준 0x005만 보낸다. 다른 ID는 코드에서 만들 수 없게 한다.
+- **입력 검사:** 형식이 틀린 메시지(NaN, 범위 밖, 모르는 번호)는 **통째로 거부**하고 이유를 로그로 남긴다.
+- **무장 상태(armed):**
+  - 시작은 `DISARMED`이고, 이 상태에서는 AK45 위치 명령을 보내지 않는다.
+  - `init_service`가 `/can/arm`을 불러야 `ARMED`가 된다.
+  - 이유: 프리셋 전에 위치 명령이 나가면 AK45가 전원을 켠 위치(0°)로 돌아간다.
+- **AK45 유지 재송신:** 마지막으로 받은 목표를 10 Hz로 다시 보낸다(v1과 같다). 재송신이 멈추면 모터가 버티는 힘을 놓는다. 장치 노드가 죽어도 팔은 마지막 자세를 유지한다.
+- **모터별 차단 (v1 S2–S4와 같다):**
+  - 피드백이 200 ms 넘게 없으면 그 모터에는 명령을 보내지 않는다.
+  - 에러 코드가 0이 아니면 보내지 않는다.
+  - 온도가 상한 이상이면 보내지 않는다. 한 번 걸리면 재시작 전까지 풀리지 않는다.
+- **버스 감시:** bus-off나 error-passive가 되면 `/can/status`에 알리고 `robot_service`가 체인을 멈추게 한다.
+- **송신 실패:** `ENOBUFS` 등은 세어서 진단에 올린다. 재시도는 다음 주기의 최신 값으로 대신한다(오래된 명령은 쌓지 않는다).
+- **비상정지·종료 [요구: 마지막 위치 유지, 2026-11-26]:**
+  - 비상정지(`/can/estop`, `std_srvs/Trigger`)는 새 AK45·서보 목표를 막고, AK45에는 **마지막 목표를 계속 재송신**한다.
+  - 해제는 다시 init(arm)을 거친다.
+  - Current Brake 0A(힘 풀기)는 보내지 않는다.
+  - 주의: `can_node` 프로세스가 끝나면 재송신이 멈춰 모터가 명령 타임아웃으로 힘을 놓는다. 종료 전에 사람이 팔을 받친다.
+- **발행/구독**
+
+| 토픽·서비스 | 형식 | 방향 |
+|---|---|---|
+| `/can/ak45/command` | `jax_interfaces/MotorCommand` (번호, **모터 각도 °**) | ak45_node → |
+| `/can/ak45/feedback` | `jax_interfaces/Ak45Feedback` (번호별 모터 각도, 속도, 전류, 온도, 에러, 수신 시각) | → ak45_node, init_service |
+| `/can/servo/command` | `jax_interfaces/MotorCommand` (서보 번호, **서보 각도 °**) | finger_node, servo_node → |
+| `/can/pressure` | `jax_interfaces/Pressure` (원시 값 6개, 수신 시각) | → finger_node |
+| `/can/status` | `diagnostic_msgs/DiagnosticArray` | → 모두 |
+| `/can/arm` | `std_srvs/SetBool` | init_service → |
+| `/can/estop` | `std_srvs/Trigger` | robot_service, 사람 → |
+
+### 5.2 `ak45_node` / `finger_node` / `servo_node` [요구 + 세부 제안]
+
+공통:
+- `/{ak45,finger,servo}/command`(`sensor_msgs/JointState`, 관절 이름, **로봇 각도 rad**)를 받는다.
+- 관절 한계를 검사하고, `m = p + sign·q`로 바꿔 `/can/.../command`로 보낸다.
+- `/{ak45,finger,servo}/state`(`JointState`, 로봇 각도 rad)를 발행한다.
+  - AK45는 측정값이다(피드백 → `q = sign·(m − p)`).
+  - 서보는 **마지막으로 보낸 값**이다.
+- 서비스 `~/set_preset`: AK45는 init이 잰 값으로 프리셋을 정한다. 서보는 설정 파일 값을 다시 읽는다.
+- 프리셋이 없는 동안에는 명령을 거부한다.
+
+| 노드 | 관절 | 추가 |
+|---|---|---|
+| `ak45_node` | Isaac 0–3 | 피드백 위치·속도를 로봇 각도로 발행 |
+| `finger_node` | Isaac 7, 8, 10–13 (서보 0–5) | 압력 6개를 `/finger/pressure`로 발행: 정책 입력용 0–1 값과 힘 N(보정표)을 둘 다. **0x006 바이트 배치는 미정**([TODO](TODO.md) #1)이라 파싱은 함수 하나로 분리하고 형식이 정해지면 채운다 |
+| `servo_node` | Isaac 4, 5, 6, 9 (서보 9, 8, 7, 6, §4.1) | — |
+
+### 5.3 `vision_node` [요구 + 세부 제안]
+
+- 입력: RealSense 컬러 + 정렬된 뎁스.
+- 처리: 책상 위 50 mm 큐브를 검출하고 3D 중심과 세로축 각도를 구한다. 카메라 → 로봇 좌표 외부 보정값은 파라미터로 받는다.
+- 출력 `/vision/cube` (`jax_interfaces/CubeState`):
+
+| 필드 | 내용 |
+|---|---|
+| `header.stamp` | 영상 촬영 시각 |
+| `position` | 큐브 중심, **모델 README 문서 좌표(월드)**, m |
+| `yaw` | 세로축 회전, 위에서 보아 반시계 +, −45° – +45°로 접음 |
+| `valid`, `confidence` | 검출 성공 여부, 신뢰도 |
+
+- 주기: 카메라 프레임(30 Hz 또는 60 Hz)마다 발행한다.
+- 정책은 손가락으로 쥐는 동안에도 60 Hz로 큐브 위치를 받는다. 가려진 구간에서는 `valid=false`를 보내고, 어떻게 메울지는 `robot_service`가 정한다.
+- RealSense 설치 위치는 아직 정하지 않았다(사용자가 나중에 알려줌, 2026-11-26) → [TODO](TODO.md) #3–5.
+  - 카메라 → 로봇 외부 보정값(위치 + 회전)은 파라미터(`config/camera.yaml`)로 둔다.
+  - 보정 도구(아루코·체커보드)는 위치가 정해진 뒤에 만든다.
+  - 모델 README의 CAMERA.md 값은 휴대폰 위치 기준이라 그대로 쓰지 않는다.
+- 책상 높이(어깨축 → 책상 윗면)도 실측값을 받기 전까지 모델 가정값 47.25 cm를 파라미터 기본값으로 둔다.
+
+### 5.4 `init_service` [요구]
+
+서비스 `/init` (`jax_interfaces/srv/Init`, 응답: 성공 여부, 모터별 프리셋, 실패 이유).
+
+1. `can_node`가 살아 있고 버스 상태가 정상인지 확인한다.
+2. AK45 4개의 피드백이 모두 들어오는지, 에러가 0인지, 온도가 상한 아래인지 확인한다.
+3. 모터가 멈춰 있는지 확인한다(속도 ≈ 0, 일정 시간 동안 위치 변화 < 0.2°).
+4. 피드백 N개를 평균해 프리셋을 정한다 → `ak45_node/set_preset`. 해상도는 0.1°다.
+5. 서보 프리셋을 설정 파일에서 읽는다 → `finger_node`, `servo_node`의 `set_preset`.
+6. `/can/arm`(true)을 부른다. **첫 AK45 명령은 현재 위치(로봇 0°)**라서 팔이 움직이지 않는다.
+7. 서보를 시작 자세로 보낸다. 서보는 현재 위치를 몰라서 첫 명령에 한 번에 점프한다. 사람이 지켜보는 상태에서 한다.
+8. `vision_node`가 큐브를 보고 있는지 확인한다(선택).
+
+- 전제: init을 부를 때 팔은 **늘어뜨린 자세(모델의 모든 관절 0°)**에 있어야 한다. 모델 체인이 이 자세에서 시작한다.
+
+### 5.5 `robot_service` [요구 + 세부 제안]
+
+- 인터페이스: `/robot/grasp` **액션**(`jax_interfaces/action/Grasp`). **[요구: 액션, 2026-11-26]**
+  - 체인이 약 15초 걸리므로 진행 단계를 피드백으로 보내고 중간 취소를 받는다.
+  - 취소하면 마지막 목표를 유지하고 멈춘다.
+- 입력:
+  - `/ak45/state`, `/finger/state`, `/servo/state`
+  - `/finger/pressure`
+  - `/vision/cube`
+  - `/can/status`
+- 출력: `/ak45/command`, `/finger/command`, `/servo/command`
+
+#### 워크플로우 [요구]
+
+> 명령이 오면 모델에 현재 로봇 상태를 보낸다 → 나온 값을 로봇에 반영한다 → 반영에 성공하면 현재 상태를 다시 모델에 보낸다 → 완료까지 반복한다.
+
+모델 사양에 맞춘 세부 사항 **[제안]**:
+- **주기는 60 Hz로 고정한다**(모델 학습 dt = 1/60 s).
+- **"반영 성공" = 명령이 검증을 통과해 `can_node`에서 송신된 것.** 모터가 목표에 도달할 때까지 기다리지 않는다.
+  - 모델은 **보낸 목표각**을 관절 상태로 받도록 학습했다(모델 README 8.1, 13.15). 엔코더 값을 넣으면 학습과 달라진다.
+  - 거부나 송신 실패가 나면 그 스텝에서 체인을 멈춘다.
+- **"모델"은 신경망 하나 + 스크립트 체인이다.** 신경망은 닫기·들기 단계에만 쓴다. 단계마다 목표각을 만드는 쪽만 바뀌고, 루프는 하나다.
+
+| 단계 | 시간 | 목표각을 만드는 쪽 | 다음 단계 조건 |
+|---|---|---|---|
+| 0 대기 | — | — | Grasp 명령 + 큐브 측정(위치, 각도 1회 확정) + 범위 검사(`reach_mask`) |
+| 1 들어올리기 | 0–8.0 s | 경로 P_geo + 조회표 S(dx, dy) | 시간 |
+| 2 대기 | 8.0–8.65 s | 마지막 목표 유지 | 8.65 s 고정 |
+| 3 밀어 넣기 | 0.75 s | q_h + smoothstep·Δ | 시간 |
+| 4 닫기 + 들기 | 약 2–6 s | **신경망 grasp_lift_25550** + 닫기 힘 제어 + 들기 IK | 큐브가 4 cm 이상 들린 상태 0.5 s |
+| 5 ㄴ자 복귀 | 2.5 s | q0 → q_L 보간, a7 = +1 고정 | 시간 |
+| 6 완료 판정 | ≥ 0.5 s | q_L 유지 | 모델 README 7.8 조건 0.5 s → 성공 + `handover_state` 반환 |
+
+- **매 스텝 (60 Hz):**
+  1. 상태 모으기
+  2. 관측 45개 만들기
+  3. 정책 실행
+  4. 닫기 / IK / 복귀
+  5. 관절 한계로 자르기
+  6. 명령 발행(송신 확인)
+  7. 보낸 목표각을 다음 관측용으로 저장
+- **중단 조건:**
+  - 취소
+  - `can_node` 버스 이상
+  - 모터 차단(피드백 끊김·에러·온도)
+  - AK45 측정 각도와 보낸 목표가 X° 넘게 차이 남(추종 감시, v1 `watch.py`)
+  - 큐브를 N 스텝 넘게 놓침
+  - 중단하면 마지막 목표를 유지한다.
+
+#### 모델 실행 구성 [제안]
+- 모델 코드는 ROS를 쓰지 않는 순수 Python 패키지 `jax_policy`로 분리한다. 실물 없이 시험할 수 있다(v1 방식).
+  - onnxruntime으로 `grasp_lift_25550.onnx`을 실행한다.
+  - 조회표 `.pt` 4개는 한 번 `.npz`로 바꿔 두어 런타임에 torch가 필요 없게 한다.
+  - `robot_v3` URDF와 pinocchio로 손끝 중점과 6×6 야코비안을 계산한다(들기 IK, 관측 34–36).
+- **URDF [요구: 원본 레포에서 가져옴, 2026-11-26]:** `models/robot_v3/`
+  - JaxIsaacLab `artifacts/deploy_2026-11-05/robot_v3`(커밋 `f0a0e7e`)를 수정 없이 복사했다. 출처는 `models/robot_v3/SOURCE.md`에 있다.
+  - 쓰는 파일은 과제용 `urdf/JAXV3_Assembly.urdf`(URDF_1109, 모델 부호 규약)다. 원본 `JAXV3_Assembly_1109_original.urdf`는 참고용이다.
+  - `team-jax/URDF` 레포(2026-09-09, Humanoid 베타)는 옛 로봇이라 쓰지 않는다.
+  - 확인(Jazzy 컨테이너):
+    - `check_urdf` 파싱에 성공했고, pinocchio로 관절 14개를 읽었다.
+    - 모델 README 7.8의 넘겨주기 자세를 순운동학으로 계산했다. 손(MG996R)이 문서 좌표 (−0.2636, 0.2956, 0.9448) m, 어깨축 아래 0.2627 m로 나와 README 값 (−0.264, 0.296, 0.945), 0.263 m와 일치한다.
+- 단위 시험: 시뮬 기록(`handover_state_*_example.json`, 모델 README의 예시 값)으로 경로·조회표·Δ 값이 문서와 같은지 숫자로 비교한다.
+
+---
+
+## 6. 인터페이스 패키지 `jax_interfaces` [제안]
+
+```
+msg/MotorCommand.msg     uint8[] id, float64[] angle_deg
+msg/Ak45Feedback.msg     header, uint8[] id, float64[] position_deg, speed_erpm, current_a, int8[] temperature_c, uint8[] error, bool[] fresh
+msg/Pressure.msg         header, uint16[6] raw, float32[6] adc01, float32[6] force_n
+msg/CubeState.msg        header, geometry_msgs/Point position, float64 yaw_deg, bool valid, float32 confidence
+srv/Init.srv             --- bool success, string message, float64[] ak45_preset_deg
+srv/SetPreset.srv        float64[] preset_deg (비면 현재 값 측정) --- bool success, string message
+action/Grasp.action      (목표 없음 또는 큐브 지정) --- bool success, string message, string handover_state_json --- string stage, float32 t
+```
+
+## 7. 실행 환경 (도커) [요구: ROS 2 Jazzy 컨테이너 / 세부 제안]
+
+- 기반 이미지: `ros:jazzy-ros-base` (받음, 2026-11-26)
+- 추가 패키지: `can-utils`, `ros-jazzy-pinocchio`, `ros-jazzy-diagnostic-updater`, RealSense(`ros-jazzy-librealsense2`, `ros-jazzy-realsense2-camera`), pip `onnxruntime`
+- 실행 옵션:
+  - `--network host`: 호스트의 `can0`이 보이고, ROS DDS도 같은 네트워크로 쓴다.
+  - RealSense: USB 장치를 넘겨준다(`/dev/bus/usb`, `--device-cgroup-rule 'c 189:* rmw'`).
+  - `can0` 설정(`ip link set can0 up type can bitrate 1000000`)은 **호스트**에서 한다. 컨테이너에 NET_ADMIN을 주지 않는다.
+- 레포 구성:
+
+```
+docker/Dockerfile, docker/compose.yaml
+src/jax_interfaces/      msg·srv·action (ament_cmake)
+src/jax_can/             can_node (C++)
+src/jax_devices/         ak45_node, finger_node, servo_node (Python)
+src/jax_vision/          vision_node (Python)
+src/jax_robot/           init_service, robot_service (Python), launch
+src/jax_policy/          모델·조회표·순운동학 (ROS 없는 Python)
+config/                  joints.yaml (번호·부호·한계·서보 zero), camera.yaml
+models/                  grasp_lift_25550.onnx, *.npz
+models/robot_v3/         URDF_1109 + 메시 (JaxIsaacLab에서 복사, 가져옴)
+docs/ARCHITECTURE.md
+```
+
+- 시험: 호스트에 `vcan0`를 만들어 `can_node`를 시험한다. v1처럼 AK45 시뮬레이터(피드백 50 Hz)를 쓴다.
+
+## 8. 안전 규칙 요약
+
+1. CAN 소켓은 `can_node` 하나만 연다.
+2. init(프리셋 + arm) 전에는 AK45 위치 명령을 보내지 않는다.
+3. 범위 밖 명령은 자르지 않고 거부한다. 로봇 각도는 장치 노드가, 모터 각도는 `can_node`가 검사한다.
+4. 피드백 끊김, 에러 코드, 과열인 모터에는 명령을 보내지 않는다.
+5. 체인 중 이상이 생기면 마지막 목표를 유지하고 멈춘다.
+6. 실물 첫 시험은 작은 각도(2°)로 방향과 축을 확인한 뒤 한다.
+
+## 9. 결정 기록 (2026-11-26, 사용자 답)
+
+| # | 항목 | 결정 |
+|---|---|---|
+| 1 | 서보 6–9 대응 | v1 표 그대로 (§4.1) |
+| 2 | AK45 1–4 대응 | v1 표 그대로 (§4.2). 부호는 실물 확인 전 |
+| 3 | 종료·비상정지 | 마지막 위치 유지. Brake 0A는 쓰지 않음 (§5.1) |
+| 4 | 잡기 명령 | ROS 2 액션 `/robot/grasp` (§5.5) |
+| 5 | 계층 분리 | 제안대로: `can_node`는 모터 각도, 장치 노드는 로봇 각도 (§2.1) |
+| 6 | 구현 언어 | `can_node`만 C++, 나머지 Python |
+| 7 | 모터별 회전 방향 | v1 `calibration.json` 참고 (§4.3) |
+
+정해지지 않은 것은 [`docs/TODO.md`](TODO.md)로 분리했다.
