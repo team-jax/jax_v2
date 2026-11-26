@@ -1,0 +1,115 @@
+"""MuJoCo world (headless). Values: model README 4/5/7.8/10, MUJOCO_SIM2SIM.md section 0."""
+import json
+import math
+import os
+
+import mujoco
+import numpy as np
+import pytest
+from ament_index_python.packages import get_package_share_directory
+
+from jax_sim.world import World
+
+ROBOT_DIR = os.path.join(get_package_share_directory("jax_description"), "robot_v3")
+EXAMPLE = os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "deploy",
+                       "handover_state_25550_example.json")
+ARM = ["shoulder_pitch_to_shoulder_roll", "shoulder_roll_to_shoulder_yaw", "shoulder_yaw_to_upper_arm",
+       "upper_arm_to_under_arm", "under_arm_to_wrist_pitch", "wrist_pitch_to_wrist_yaw",
+       "wrist_yaw_to_hand_base", "hand_base_to_rotation_base"]
+FINGERS = ["hand_base_to_finger_1_1", "hand_base_to_finger_2_1", "rotation_base_to_finger_3_1",
+           "finger_1_1_to_finger_1_2", "finger_1_2_to_finger_2_2", "finger_3_1_to_finger_3_2"]
+ISAAC_Z_TO_DOC = 0.0525        # model README 4: doc z = Isaac record z + 0.0525
+
+
+@pytest.fixture
+def world(table):
+    return World.build(ROBOT_DIR, table)
+
+
+def deg(names, values):
+    return {n: math.radians(v) for n, v in zip(names, values)}
+
+
+def run(w, seconds):
+    for _ in range(int(round(seconds / w.model.opt.timestep))):
+        w.step()
+
+
+def test_joints_and_shoulder_height(world, table):
+    assert set(world.joint_names) == {j.joint for j in table.joints}
+    m, d = world.model, world.data
+    mujoco.mj_kinematics(m, d)
+    jid = m.joint("shoulder_pitch_to_shoulder_roll").id
+    assert abs(d.xanchor[jid][2] - 1.2075) < 0.001
+
+
+def test_handover_fk_matches_readme(world):
+    world.set_q({**deg(ARM, [-0.22, 0, 7.20, 89.71, 0.11, -2.65, 0.14, -169.41]),
+                 **deg(FINGERS, [10.47, 11.09, -30.27, 0, 0, 25.51])})
+    pos = world.data.body("MG996R").xpos
+    assert np.allclose(pos, [-0.2636, 0.2956, 0.9448], atol=0.002), pos
+
+
+def test_cube_rests_on_table(world):
+    world.place_cube(-0.285, 0.26, 0.0)
+    run(world, 1.0)
+    p, _ = world.cube_pose()
+    assert abs(p[2] - 0.760) < 0.001
+    assert np.linalg.norm(p[:2] - [-0.285, 0.26]) < 0.001
+
+
+def test_powered_joint_holds_target(world):
+    t = {n: 0.0 for n in world.joint_names}
+    t["upper_arm_to_under_arm"] = math.radians(30)
+    world.set_targets(t)
+    run(world, 2.0)
+    assert abs(math.degrees(world.q()["upper_arm_to_under_arm"]) - 30) < 0.5
+
+
+def test_limp_joint_falls(world):
+    t = {n: 0.0 for n in world.joint_names}
+    t["shoulder_pitch_to_shoulder_roll"] = math.radians(-30)
+    world.set_targets(t)
+    run(world, 2.0)
+    q0 = math.degrees(world.q()["shoulder_pitch_to_shoulder_roll"])
+    assert abs(q0 + 30) < 0.5
+    t["shoulder_pitch_to_shoulder_roll"] = None
+    world.set_targets(t)
+    run(world, 1.0)
+    assert abs(math.degrees(world.q()["shoulder_pitch_to_shoulder_roll"])) < abs(q0) - 10
+
+
+def test_finger_torque_limit(world):
+    t = {n: 0.0 for n in world.joint_names}
+    for n in FINGERS:
+        t[n] = math.radians(90)
+    world.set_targets(t)
+    worst = 0.0
+    for _ in range(1000):
+        world.step()
+        worst = max(worst, max(abs(world.tau()[n]) for n in FINGERS))
+    assert worst <= 0.177 + 1e-6
+
+
+def test_pad_forces_zero_without_contact(world):
+    world.place_cube(-0.285, 0.26, 0.0)
+    run(world, 0.2)
+    assert world.pad_forces() == [0.0] * 6
+
+
+def test_pad_forces_when_squeezing_cube(world):
+    ex = json.load(open(EXAMPLE))["envs"][0]
+    arm = deg(ARM, ex["arm_q_deg"])
+    fingers = deg(FINGERS, ex["finger_q_deg"])
+    world.set_q({**arm, **fingers})
+    cube = np.array(ex["cube_pos_m"]) + [0, 0, ISAAC_Z_TO_DOC]
+    world.place_cube_pose(cube, np.array(ex["cube_quat_wxyz"]))
+    cid = world.model.body("cube").id         # test only: hold the cube up against gravity
+    world.data.xfrc_applied[cid, 2] = world.model.body_subtreemass[cid] * 9.81   # (runtime body_gravcomp
+                                                                                # is ignored unless compiled in)
+    squeeze = dict(fingers, **deg(FINGERS[3:], [30, 30, 45]))      # bend distal joints further
+    world.set_targets({**arm, **squeeze})
+    run(world, 1.0)
+    f = world.pad_forces()
+    assert sum(1 for x in f if x > 0.05) >= 2, f
+    assert all(x < 5.0 for x in f), f
