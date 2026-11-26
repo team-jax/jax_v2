@@ -11,6 +11,7 @@ find_package(ament_cmake REQUIRED)
 add_library(jax_can_core STATIC
   src/protocol.cpp
   src/ak45_guard.cpp
+  src/socket_can.cpp
 )
 target_include_directories(jax_can_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
@@ -22,6 +23,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_protocol jax_can_core)
   ament_add_gtest(test_ak45_guard test/test_ak45_guard.cpp)
   target_link_libraries(test_ak45_guard jax_can_core)
+  ament_add_gtest(test_socket_can test/test_socket_can.cpp)
+  target_link_libraries(test_socket_can jax_can_core)
 endif()
 
 ament_package()
