@@ -7,10 +7,11 @@
   <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro"/>
 
   <!-- PROVISIONAL camera pose (docs/TODO.md #3): mount point of CAMERA.md (doc world
-       (0, 0.1277, 1.2005) = base_link (-0.1177, 0, 1.2055)), turned to look at the cube range
-       centre (doc world (-0.345, 0.26, 0.76) = base_link (-0.25, -0.345, 0.765)):
-       pitch 50.0 deg down, yaw -110.98 deg. Replace with the measured pose. -->
+       (0, 0.1277, 1.2005) = base_link (-0.1177, 0, 1.2055)); pitch 54.4 deg down, yaw -111.7 deg,
+       chosen so the whole cube range (every corner of every cube position) is inside the D435
+       848x480 image with >= 33 px margin. The optical axis meets the table-cube plane (z 0.76) at
+       doc world (-0.319, 0.220, 0.76) = base_link (-0.210, -0.319, 0.765). Replace with the measured pose. -->
   <xacro:sensor_d435 parent="base_link" name="camera" use_nominal_extrinsics="true">
-    <origin xyz="-0.1177 0 1.2055" rpy="0 0.8728 -1.9370"/>
+    <origin xyz="-0.1177 0 1.2055" rpy="0 0.9500 -1.9500"/>
   </xacro:sensor_d435>
 </robot>

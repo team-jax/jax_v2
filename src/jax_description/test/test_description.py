@@ -14,7 +14,7 @@ JOINTS = ["shoulder_pitch_to_shoulder_roll", "shoulder_roll_to_shoulder_yaw", "s
           "wrist_yaw_to_hand_base", "hand_base_to_finger_1_1", "finger_1_1_to_finger_1_2",
           "hand_base_to_finger_2_1", "finger_1_2_to_finger_2_2", "hand_base_to_rotation_base",
           "rotation_base_to_finger_3_1", "finger_3_1_to_finger_3_2"]
-TARGET_BASE = np.array([-0.25, -0.345, 0.765])   # doc world (-0.345, 0.26, 0.76) in base_link
+TARGET_BASE = np.array([-0.2098, -0.3189, 0.765])  # aim point doc world (-0.3189, 0.2198, 0.76) in base_link
 
 
 def robot():
@@ -63,7 +63,7 @@ def test_mesh_paths_are_package_uris_and_exist():
     assert n >= 30   # 17 visual + 16 collision in robot_v3
 
 
-def test_optical_axis_points_at_cube_range_center():
+def test_optical_axis_points_at_aim_point():
     m = chain(robot(), "base_link", "camera_color_optical_frame")
     origin, z = m[:3, 3], m[:3, 2]
     to_target = (TARGET_BASE - origin) / np.linalg.norm(TARGET_BASE - origin)
