@@ -1,0 +1,11 @@
+# jax_sim: power-cycle the simulated robot (new AK45 power-on offsets, all motors limp,
+# AK45 feedback silent for a short boot time) and place the cube.
+bool random_cube        # true: x, y, yaw_deg ignored; a reach_mask_v65 cell and yaw U(-45, 45) deg
+float64 x               # cube centre, model README document frame (m)
+float64 y
+float64 yaw_deg
+int64 seed              # -1: keep the current random stream
+---
+bool success
+string message
+float64[] ak45_offset_deg   # new power-on offsets of AK45 1-4 (deg)

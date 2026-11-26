@@ -1,0 +1,7 @@
+# jax_sim: inject a fault into one simulated AK45.
+uint8 motor_id          # 1-4
+string kind             # silence | error | temp | clear | power_cycle
+float64 value           # error code / temperature (C); unused otherwise
+---
+bool success
+string message

@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-realsense2-description \
         ros-jazzy-robot-state-publisher \
         ros-jazzy-urdfdom-py \
+        ros-jazzy-rqt-image-view \
         python3-pip \
         python3-opencv \
         libegl1 \

@@ -1,6 +1,8 @@
 # Use with compose v2: `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`
-# dev  : real robot. Host network so the host's can0 is visible (can0 is configured on the host).
-# test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0.
+# dev  : the stack. Host network so the host's can0 / vcan0 is visible (configured on the host).
+#        X11 is passed through for rqt_image_view / RViz (host: xhost +local:docker).
+# sim  : MuJoCo simulator with a viewer window, on the host's vcan0 (host: sudo ip link add dev vcan0 type vcan).
+# test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0 (headless).
 # Build artifacts live in the jax_build volume (/build), not in the repo.
 services:
   dev:
@@ -12,11 +14,28 @@ services:
     volumes:
       - ..:/ws
       - jax_build:/build
+      - /tmp/.X11-unix:/tmp/.X11-unix
     working_dir: /ws
     environment:
       - PYTHONDONTWRITEBYTECODE=1
+      - DISPLAY=${DISPLAY:-:0}
     stdin_open: true
     tty: true
+  sim:
+    image: jax:jazzy
+    network_mode: host
+    volumes:
+      - ..:/ws
+      - jax_build:/build
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    working_dir: /ws
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+      - DISPLAY=${DISPLAY:-:0}
+      - MUJOCO_GL=glfw
+    command: >
+      bash -c "scripts/build.sh && source /build/install/setup.bash &&
+               ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"
   test:
     image: jax:jazzy
     cap_add:

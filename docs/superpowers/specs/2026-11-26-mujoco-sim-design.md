@@ -167,11 +167,19 @@
 ## 6. 사용자가 보는 것
 
 ```
+호스트 1회(재부팅마다): sudo modprobe vcan; sudo ip link add dev vcan0 type vcan; sudo ip link set up vcan0
+                       xhost +local:docker
 터미널 1: docker compose -f docker/compose.yaml up sim        → MuJoCo 뷰어 창(팔·책상·큐브)
 터미널 2: docker compose -f docker/compose.yaml run --rm dev bash
-          ros2 launch jax_bringup sim.launch.py                 → can_node (+ 이후 계획의 노드들)
-          ros2 run rqt_image_view rqt_image_view                → 카메라 영상
+          scripts/build.sh && source /build/install/setup.bash
+          ros2 launch jax_bringup sim.launch.py                 → can_node(vcan0) + robot_state_publisher
+터미널 3: (dev 컨테이너) ros2 run rqt_image_view rqt_image_view  → /camera/camera/color/image_raw
+          ros2 service call /can/arm std_srvs/srv/Trigger
+          ros2 topic echo /sim/status                            → ak45_<id>_offset_deg (전원 켤 때 영점)
+          ros2 topic pub -r 10 /can/ak45/command jax_interfaces/msg/MotorCommand "{id: [4], angle_deg: [<offset4 + 20>]}"
+          ros2 service call /sim/reset jax_interfaces/srv/SimReset "{random_cube: true, seed: -1}"
 ```
+(구현 후 확인 2026-11-26: `up sim`에서 뷰어 경고 없이 시작, 호스트 vcan0에 0x2901–0x2904 피드백 50 Hz.)
 
 - 뷰어에서 마우스로 큐브를 끌어 옮길 수 있다(MuJoCo 기본 기능). vision_node와 robot_service가 바뀐 위치를 따라가는지 볼 수 있다.
 - 이 계획만 끝났을 때 볼 수 있는 것:

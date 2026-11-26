@@ -348,7 +348,8 @@ docs/ARCHITECTURE.md
 ```
 
 - 시험: `scripts/docker.sh test scripts/test.sh` — 테스트 컨테이너의 자체 네트워크에 `vcan0`를 만들어 시험한다(호스트 네트워크는 건드리지 않음). v1처럼 가짜 AK45(피드백 50 Hz)를 쓴다.
-- `docker/compose.yaml`(compose v2): `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`(시험), `... run --rm dev bash`(실물). compose가 없는 PC에서는 `scripts/docker.sh`로 같은 일을 한다.
+- `docker/compose.yaml`(compose v2): `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`(시험, 헤드리스), `... run --rm dev bash`(스택), `... up sim`(MuJoCo 시뮬레이터 + 뷰어 창, 호스트 vcan0). 시뮬레이터 사용법은 `docs/superpowers/specs/2026-11-26-mujoco-sim-design.md` §6.
+- 런치: `ros2 launch jax_bringup sim.launch.py`(vcan0, 시뮬레이터용) / `robot.launch.py`(can0, 실물). compose가 없는 PC에서는 `scripts/docker.sh`로 같은 일을 한다.
 
 ## 8. 안전 규칙 요약
 

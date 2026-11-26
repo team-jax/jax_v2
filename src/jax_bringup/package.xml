@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>jax_bringup</name>
+  <version>0.1.0</version>
+  <description>Launch files: sim.launch.py (vcan0 + simulator) and robot.launch.py (can0)</description>
+  <maintainer email="noreply@example.com">jax</maintainer>
+  <license>Proprietary</license>
+  <exec_depend>jax_can</exec_depend>
+  <exec_depend>jax_description</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
