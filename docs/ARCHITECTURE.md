@@ -347,7 +347,7 @@ docs/ARCHITECTURE.md
 ```
 
 - 시험: `scripts/docker.sh test scripts/test.sh` — 테스트 컨테이너의 자체 네트워크에 `vcan0`를 만들어 시험한다(호스트 네트워크는 건드리지 않음). v1처럼 가짜 AK45(피드백 50 Hz)를 쓴다.
-- `docker compose` 플러그인이 이 PC에 없어서(2026-11-26) compose 파일 대신 `scripts/docker.sh`를 쓴다.
+- `docker/compose.yaml`(compose v2): `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`(시험), `... run --rm dev bash`(실물). compose가 없는 PC에서는 `scripts/docker.sh`로 같은 일을 한다.
 
 ## 8. 안전 규칙 요약
 

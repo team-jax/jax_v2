@@ -1,0 +1,33 @@
+# Use with compose v2: `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`
+# dev  : real robot. Host network so the host's can0 is visible (can0 is configured on the host).
+# test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0.
+# Build artifacts live in the jax_build volume (/build), not in the repo.
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jax:jazzy
+    network_mode: host
+    volumes:
+      - ..:/ws
+      - jax_build:/build
+    working_dir: /ws
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+    stdin_open: true
+    tty: true
+  test:
+    image: jax:jazzy
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ..:/ws
+      - jax_build:/build
+    working_dir: /ws
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+
+volumes:
+  jax_build:
+    name: jax_build
