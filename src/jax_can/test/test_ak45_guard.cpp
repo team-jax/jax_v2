@@ -92,3 +92,16 @@ TEST_F(Guard, AgeInfWithoutFeedback) {
   EXPECT_EQ(g.last(3)->id, 3);
   EXPECT_FALSE(g.last(4));
 }
+
+TEST_F(Guard, MotorErrorLatchesUntilRearm) {
+  g.arm();
+  g.on_feedback(fb(1), t0);
+  g.set_target(1, 10.0);
+  g.on_feedback(fb(1, 30, 7), t0 + ms(20));  // stall
+  EXPECT_EQ(g.check_hold(1, t0 + ms(20)), Block::MotorError);
+  EXPECT_FALSE(g.target(1));
+  g.on_feedback(fb(1), t0 + ms(40));  // error cleared by itself
+  EXPECT_EQ(g.check_hold(1, t0 + ms(40)), Block::NeedsRearm);
+  g.arm();
+  EXPECT_EQ(g.check(1, t0 + ms(40)), Block::None);
+}

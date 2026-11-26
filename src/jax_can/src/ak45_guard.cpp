@@ -36,6 +36,10 @@ void Ak45Guard::on_feedback(const Ak45Feedback& fb, Clock::time_point now) {
     s.needs_rearm = true;
     s.target.reset();
   }
+  if (fb.error != 0) {  // stall/over-current etc.: do not drive back to the old pose by itself
+    s.needs_rearm = true;
+    s.target.reset();
+  }
   if (fb.temperature_c >= max_temp_c_) s.over_temp = true;
   s.last = fb;
   s.last_rx = now;
@@ -68,8 +72,8 @@ Block Ak45Guard::check_hold_locked(int i, Clock::time_point now) const {
   if (!armed_) return Block::NotArmed;
   const Slot& s = slots_[i];
   if (!s.last || now - s.last_rx >= timeout_) return Block::NoFeedback;
-  if (s.needs_rearm) return Block::NeedsRearm;
   if (s.last->error != 0) return Block::MotorError;
+  if (s.needs_rearm) return Block::NeedsRearm;
   if (s.over_temp) return Block::OverTemp;
   return Block::None;
 }

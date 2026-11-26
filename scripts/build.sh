@@ -3,7 +3,7 @@
 set -eo pipefail
 source /opt/ros/jazzy/setup.bash
 set -u
-colcon build \
+colcon --log-base /build/log build \
   --base-paths /ws/src \
   --build-base /build/build \
   --install-base /build/install \

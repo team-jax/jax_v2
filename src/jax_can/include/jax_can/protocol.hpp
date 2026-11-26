@@ -37,6 +37,9 @@ inline constexpr uint32_t kAk45FeedbackFunc = 0x29;
 
 bool is_ak45_id(uint8_t id);
 
+// The only frames can_node may write: extended 0x401-0x404 (len 4), standard 0x005 (len 3).
+bool is_sendable(const Frame& f);
+
 // nullopt: unknown id, non-finite angle, or |deg| > kAk45MaxAbsDeg. Never clamps.
 std::optional<Frame> ak45_position_frame(uint8_t id, double deg);
 

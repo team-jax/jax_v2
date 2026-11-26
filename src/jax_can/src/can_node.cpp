@@ -5,13 +5,16 @@
 //   last AK45 targets (hold). Current Brake 0A is never sent.
 // - AK45 targets are resent at resend_hz while Ak45Guard allows it (feedback fresh, no error,
 //   no over-temperature, no feedback gap since arm).
-#include <fcntl.h>
-#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -53,11 +56,18 @@ class CanNode : public rclcpp::Node {
       if (!(hz > 0.0 && hz <= 1000.0)) throw std::runtime_error("rates must be in (0, 1000] Hz");
     }
 
-    // One owner per CAN interface (same idea as v1 ak45_can's flock).
-    const std::string lock_path = "/tmp/jax_can_" + iface_ + ".lock";
-    lock_fd_ = ::open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
-    if (lock_fd_ < 0 || ::flock(lock_fd_, LOCK_EX | LOCK_NB) < 0) {
-      throw std::runtime_error("another can_node already owns " + iface_ + " (" + lock_path + ")");
+    // One owner per CAN interface. An abstract unix socket name lives in the network namespace,
+    // exactly where the interface is visible, so it also stops a second can_node started from
+    // another container on the host network (a /tmp lock file would not: each container has its own /tmp).
+    // The kernel releases it when the process dies.
+    const std::string lock_name = "jax_can_" + iface_;
+    lock_fd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un ua{};
+    ua.sun_family = AF_UNIX;
+    std::memcpy(ua.sun_path + 1, lock_name.data(), std::min(lock_name.size(), sizeof(ua.sun_path) - 2));
+    const auto ua_len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + std::min(lock_name.size(), sizeof(ua.sun_path) - 2));
+    if (lock_fd_ < 0 || ::bind(lock_fd_, reinterpret_cast<sockaddr*>(&ua), ua_len) < 0) {
+      throw std::runtime_error("another can_node already owns " + iface_ + " (abstract socket @" + lock_name + ")");
     }
     std::string err;
     can_ = SocketCan::open(iface_, &err);
@@ -252,7 +262,7 @@ class CanNode : public rclcpp::Node {
       blocked |= b != Block::None;
       kv("ak45_" + std::to_string(id), to_string(b));
     }
-    if (c.state == BusState::BusOff || c.state == BusState::Passive) {
+    if (c.state == BusState::BusOff || c.state == BusState::Passive || c.state == BusState::Down) {
       s.level = DiagnosticStatus::ERROR;
       s.message = std::string("CAN ") + to_string(c.state);
     } else if (blocked) {

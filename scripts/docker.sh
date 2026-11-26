@@ -8,7 +8,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 image=jax:jazzy
 mode="${1:-}"; shift || true
-common=(--rm -v "$repo:/ws" -v jax_build:/build -w /ws)
+common=(--rm -v "$repo:/ws" -v jax_build:/build -w /ws -e PYTHONDONTWRITEBYTECODE=1)
 [ -t 0 ] && common+=(-it)
 case "$mode" in
   build) exec docker build -t "$image" -f "$repo/docker/Dockerfile" "$repo/docker" ;;

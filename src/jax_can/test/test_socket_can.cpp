@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -18,6 +19,8 @@ using namespace std::chrono_literals;
 
 namespace {
 bool have_vcan0() { return if_nametoindex("vcan0") != 0; }
+bool root() { return geteuid() == 0; }
+void sh(const std::string& cmd) { ASSERT_EQ(std::system(cmd.c_str()), 0) << cmd; }
 
 // Plain raw socket standing in for the other nodes on the bus.
 class RawPeer {
@@ -98,4 +101,43 @@ TEST(SocketCan, ReceiveTimesOut) {
   auto t = std::chrono::steady_clock::now();
   EXPECT_FALSE(s->receive(50ms));
   EXPECT_LT(std::chrono::steady_clock::now() - t, 200ms);
+}
+
+TEST(SocketCan, OpenDownInterfaceFails) {
+  if (!root()) GTEST_SKIP() << "needs root to create vcan7";
+  (void)!std::system("ip link del vcan7 2>/dev/null");
+  sh("ip link add dev vcan7 type vcan");  // created down
+  std::string e;
+  EXPECT_EQ(SocketCan::open("vcan7", &e), nullptr);
+  EXPECT_NE(e.find("down"), std::string::npos) << e;
+  sh("ip link del vcan7");
+}
+
+TEST(SocketCan, LinkDownDoesNotSpin) {
+  if (!root()) GTEST_SKIP() << "needs root to create vcan8";
+  (void)!std::system("ip link del vcan8 2>/dev/null");
+  sh("ip link add dev vcan8 type vcan && ip link set up vcan8");
+  std::string e;
+  auto s = SocketCan::open("vcan8", &e);
+  ASSERT_NE(s, nullptr) << e;
+  sh("ip link set vcan8 down");
+  auto t = std::chrono::steady_clock::now();
+  for (int i = 0; i < 5; ++i) EXPECT_FALSE(s->receive(50ms));
+  EXPECT_GE(std::chrono::steady_clock::now() - t, 200ms);  // each call waits out its timeout
+  EXPECT_EQ(s->counters().state, BusState::Down);
+  sh("ip link del vcan8");
+}
+
+TEST(SocketCan, SendRefusesDisallowedFrames) {
+  if (!have_vcan0()) GTEST_SKIP() << "vcan0 not present";
+  std::string e;
+  auto s = SocketCan::open("vcan0", &e);
+  ASSERT_NE(s, nullptr) << e;
+  EXPECT_FALSE(s->send(Frame{0x201, true, 4, {}}));   // current brake
+  EXPECT_FALSE(s->send(Frame{0x405, true, 4, {}}));   // unknown motor
+  EXPECT_FALSE(s->send(Frame{0x006, false, 6, {}}));  // pressure id is receive-only
+  EXPECT_FALSE(s->send(Frame{0x401, false, 4, {}}));  // AK45 id as standard frame
+  EXPECT_FALSE(s->send(Frame{0x401, true, 9, {}}));   // len > 8
+  EXPECT_EQ(s->counters().tx_refused, 5u);
+  EXPECT_EQ(s->counters().tx_ok, 0u);
 }

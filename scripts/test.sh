@@ -6,11 +6,11 @@ ip link show vcan0 >/dev/null 2>&1 || { ip link add dev vcan0 type vcan && ip li
 "$(dirname "$0")/build.sh" "$@"
 source /build/install/setup.bash
 set -u
-colcon test \
+colcon --log-base /build/log test \
   --base-paths /ws/src \
   --build-base /build/build \
   --install-base /build/install \
   --test-result-base /build/test_results \
   --event-handlers console_direct+ \
   "$@"
-colcon test-result --test-result-base /build/test_results --verbose
+colcon --log-base /build/log test-result --test-result-base /build/test_results --verbose

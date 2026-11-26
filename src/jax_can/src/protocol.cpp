@@ -24,6 +24,11 @@ bool is_ak45_id(uint8_t id) {
   return false;
 }
 
+bool is_sendable(const Frame& f) {
+  if (f.extended) return (f.id >> 8) == kAk45PosMode && is_ak45_id(static_cast<uint8_t>(f.id & 0xFF)) && f.len == 4;
+  return f.id == kServoStdId && f.len == 3;
+}
+
 std::optional<Frame> ak45_position_frame(uint8_t id, double deg) {
   if (!is_ak45_id(id) || !std::isfinite(deg) || std::fabs(deg) > kAk45MaxAbsDeg) return std::nullopt;
   // double + round: v1 used float and truncation (10 deg -> 99981).

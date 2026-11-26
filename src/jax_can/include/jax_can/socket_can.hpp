@@ -16,12 +16,13 @@
 
 namespace jax_can {
 
-enum class BusState { Active, Warning, Passive, BusOff };
+enum class BusState { Active, Warning, Passive, BusOff, Down };
 const char* to_string(BusState s);
 
 struct BusCounters {
   uint64_t tx_ok = 0;
   uint64_t tx_dropped = 0;
+  uint64_t tx_refused = 0;  // frames outside the send allowlist (never written)
   uint64_t rx_frames = 0;
   uint64_t err_frames = 0;
   uint64_t ack_errors = 0;

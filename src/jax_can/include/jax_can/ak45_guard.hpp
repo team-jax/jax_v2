@@ -23,6 +23,7 @@ class Ak45Guard {
 
   // A feedback that arrives after a gap >= feedback_timeout latches NeedsRearm and drops the
   // stored target: the motor may have been power-cycled, so its zero (power-on position) moved.
+  // A non-zero error code drops the target and latches NeedsRearm the same way.
   // temperature >= max_temperature_c latches OverTemp until the process restarts.
   void on_feedback(const Ak45Feedback& fb, Clock::time_point now);
 

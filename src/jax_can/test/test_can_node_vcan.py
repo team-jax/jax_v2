@@ -66,6 +66,7 @@ class FakeAk45:
     def __init__(self):
         self.bus = can.Bus(interface="socketcan", channel=IFACE)
         self.active = {1, 2, 3, 4}
+        self.error = {1: 0, 2: 0, 3: 0, 4: 0}
         self.running = True
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -73,7 +74,7 @@ class FakeAk45:
     def _run(self):
         while self.running:
             for i in sorted(self.active):
-                data = struct.pack(">hhhbB", i * 100, 0, 0, 30, 0)
+                data = struct.pack(">hhhbB", i * 100, 0, 0, 30, self.error[i])
                 self.bus.send(can.Message(arbitration_id=0x2900 | i, is_extended_id=True, data=data))
             time.sleep(0.02)
 
@@ -290,6 +291,22 @@ def test_feedback_loss_stops_resend_and_needs_rearm(node, ros, recorder, fake):
     assert ros.feedback[-1].commandable[1] is True
 
 
+def test_motor_error_then_clear_needs_rearm(node, ros, recorder, fake):
+    assert ros.call(ros.arm_cli).success
+    assert list(ros.cmd("ak45", [1], [10.0]).sent_id) == [1]
+    fake.error[1] = 7  # stall
+    time.sleep(0.3)
+    fake.error[1] = 0
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    time.sleep(0.5)
+    assert recorder.between(t0, time.monotonic(), 0x401) == [], "old target resent after error cleared"
+    assert ros.call(ros.arm_cli).success
+    t1 = time.monotonic()
+    time.sleep(0.3)
+    assert recorder.between(t1, time.monotonic(), 0x401) == [], "re-arm must not resurrect the dropped target"
+
+
 def test_pressure_raw(node, ros):
     ros.pressure.clear()
     with can.Bus(interface="socketcan", channel=IFACE) as b:
@@ -303,6 +320,31 @@ def test_second_instance_exits(node):
     assert second.wait(timeout=5) == 1
     missing = start_node("nocan9")
     assert missing.wait(timeout=5) == 1
+
+
+def test_second_instance_exits_even_if_lock_file_removed(node):
+    # Each container has its own /tmp, so a lock file cannot stop a second can_node in
+    # another container; removing the file simulates that.
+    for f in os.listdir("/tmp"):
+        if f.startswith("jax_can_"):
+            os.remove(os.path.join("/tmp", f))
+    second = start_node()
+    try:
+        assert second.wait(timeout=5) == 1
+    finally:
+        if second.poll() is None:
+            second.kill()
+            second.wait()
+
+
+def test_down_interface_exits():
+    subprocess.run(["ip", "link", "del", "vcan9"], stderr=subprocess.DEVNULL)
+    subprocess.run(["ip", "link", "add", "dev", "vcan9", "type", "vcan"], check=True)  # left down
+    try:
+        p = start_node("vcan9")
+        assert p.wait(timeout=5) == 1
+    finally:
+        subprocess.run(["ip", "link", "del", "vcan9"])
 
 
 def test_sigint_exits_when_bus_silent(node, fake):
