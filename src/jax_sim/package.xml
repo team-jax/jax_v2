@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>jax_sim</name>
+  <version>0.1.0</version>
+  <description>MuJoCo simulator that behaves like the real AK45s, STM32 board and RealSense (vcan0 + camera topics)</description>
+  <maintainer email="noreply@example.com">jax</maintainer>
+  <license>Proprietary</license>
+  <exec_depend>jax_common</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
