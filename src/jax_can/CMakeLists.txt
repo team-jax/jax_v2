@@ -10,6 +10,7 @@ find_package(ament_cmake REQUIRED)
 # Pure C++ core (no ROS): protocol, guard, socket.
 add_library(jax_can_core STATIC
   src/protocol.cpp
+  src/ak45_guard.cpp
 )
 target_include_directories(jax_can_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
@@ -19,6 +20,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_protocol test/test_protocol.cpp)
   target_link_libraries(test_protocol jax_can_core)
+  ament_add_gtest(test_ak45_guard test/test_ak45_guard.cpp)
+  target_link_libraries(test_ak45_guard jax_can_core)
 endif()
 
 ament_package()
