@@ -69,14 +69,22 @@ class SimCamera:
         self._depth = mujoco.Renderer(m, HEIGHT, WIDTH)
         self._depth.enable_depth_rendering()
 
-    def render(self):
+    def capture(self):
+        """Copy the world state into both scenes (fast; call while holding the world lock)."""
         d = self._world.data
         self._rgb.update_scene(d, camera=CAMERA_NAME)
-        rgb = self._rgb.render().copy()
         self._depth.update_scene(d, camera=CAMERA_NAME)
+
+    def draw(self):
+        """Render the captured scenes (slow; needs no lock)."""
+        rgb = self._rgb.render().copy()
         z = self._depth.render()
         mm = np.where((z >= DEPTH_MIN_M) & (z <= DEPTH_MAX_M), np.round(z * 1000.0), 0).astype(np.uint16)
         return rgb, mm
+
+    def render(self):
+        self.capture()
+        return self.draw()
 
     def project(self, p_world):
         p = self.R.T @ (np.asarray(p_world, float) - self.pos)

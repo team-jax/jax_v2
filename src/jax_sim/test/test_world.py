@@ -113,3 +113,36 @@ def test_pad_forces_when_squeezing_cube(world):
     f = world.pad_forces()
     assert sum(1 for x in f if x > 0.05) >= 2, f
     assert all(x < 5.0 for x in f), f
+
+
+AK45_JOINTS = ARM[:4]
+
+
+def limp_ak45(w):
+    t = {n: 0.0 for n in w.joint_names}
+    for n in AK45_JOINTS:
+        t[n] = None
+    w.set_targets(t)
+
+
+def test_limp_arm_is_still_after_settle(world):
+    limp_ak45(world)
+    world.settle()
+    q0 = world.q()
+    run(world, 6.0)
+    q1 = world.q()
+    for n in AK45_JOINTS:
+        assert abs(math.degrees(q1[n] - q0[n])) < 0.5, (n, math.degrees(q1[n] - q0[n]))
+
+
+def test_limp_elbow_comes_to_rest(world):
+    t = {n: 0.0 for n in world.joint_names}
+    t["upper_arm_to_under_arm"] = math.radians(20)
+    world.set_targets(t)
+    run(world, 2.0)
+    t["upper_arm_to_under_arm"] = None
+    world.set_targets(t)
+    run(world, 2.0)
+    a = world.q()["upper_arm_to_under_arm"]
+    run(world, 0.5)
+    assert abs(math.degrees(world.q()["upper_arm_to_under_arm"] - a)) < 1.0

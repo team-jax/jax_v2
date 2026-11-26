@@ -18,7 +18,7 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from geometry_msgs.msg import PoseStamped
 from std_srvs.srv import Trigger
 
-from jax_interfaces.msg import Ak45Feedback, MotorCommand, PressureRaw
+from jax_interfaces.msg import Ak45Feedback, CommandResult, MotorCommand, PressureRaw
 from jax_interfaces.srv import SimFault, SimReset
 
 IFACE = "vcan0"
@@ -34,7 +34,8 @@ class Ros:
         rclpy.init()
         self.node = rclpy.create_node("test_sim_client")
         rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
-        self.msgs = {k: [] for k in ("feedback", "status", "joints", "cube", "color", "depth", "info", "pressure")}
+        self.msgs = {k: [] for k in ("feedback", "status", "joints", "cube", "color", "depth", "info", "pressure",
+                                     "result")}
         sub = self.node.create_subscription
         sub(Ak45Feedback, "/can/ak45/feedback", self.msgs["feedback"].append, qos_profile_sensor_data)
         sub(DiagnosticArray, "/sim/status", self.msgs["status"].append, rel)
@@ -44,6 +45,7 @@ class Ros:
         sub(Image, "/camera/camera/aligned_depth_to_color/image_raw", self.msgs["depth"].append, qos_profile_sensor_data)
         sub(CameraInfo, "/camera/camera/color/camera_info", self.msgs["info"].append, qos_profile_sensor_data)
         sub(PressureRaw, "/can/pressure_raw", self.msgs["pressure"].append, rel)
+        sub(CommandResult, "/can/command_result", self.msgs["result"].append, rel)
         self.ak45 = self.node.create_publisher(MotorCommand, "/can/ak45/command", rel)
         self.servo = self.node.create_publisher(MotorCommand, "/can/servo/command", rel)
         self.cli = {"arm": self.node.create_client(Trigger, "/can/arm"),
@@ -74,11 +76,27 @@ class Ros:
         return f.result()
 
     def send(self, pub, ids, degs):
+        """Publish and wait for can_node's CommandResult (republish if the first one was lost in discovery)."""
         assert self.wait(lambda: pub.get_subscription_count() > 0, 5.0)
-        m = MotorCommand()
-        m.header.stamp = self.node.get_clock().now().to_msg()
-        m.id, m.angle_deg = list(ids), [float(d) for d in degs]
-        pub.publish(m)
+        for _ in range(3):
+            m = MotorCommand()
+            m.header.stamp = self.node.get_clock().now().to_msg()
+            m.id, m.angle_deg = list(ids), [float(d) for d in degs]
+            pub.publish(m)
+            key = (m.header.stamp.sec, m.header.stamp.nanosec)
+            got = []
+            if self.wait(lambda: bool(got.extend(r for r in list(self.msgs["result"])
+                                                 if (r.header.stamp.sec, r.header.stamp.nanosec) == key) or got), 1.0):
+                r = got[0]
+                assert r.accepted and list(r.sent_id) == list(ids), (r.accepted, list(r.sent_id), r.reason)
+                return r
+        raise AssertionError(f"no CommandResult for {ids} {degs}")
+
+    def diag(self):
+        fb = self.msgs["feedback"][-1] if self.msgs["feedback"] else None
+        st = {v.key: v.value for v in self.msgs["status"][-1].status[0].values} if self.msgs["status"] else {}
+        return {"commandable": list(fb.commandable) if fb else None, "age": list(fb.age_s) if fb else None,
+                "status": st, "joints": len(self.msgs["joints"])}
 
     def offsets(self):
         assert self.wait(lambda: len(self.msgs["status"]) > 0, 5.0)
@@ -140,7 +158,7 @@ def test_arm_and_command_elbow(stack, ros):
     off = ros.offsets()
     assert ros.call("arm", Trigger.Request()).success
     ros.send(ros.ak45, [4], [off[4] + 20.0])
-    assert ros.wait(lambda: abs(ros.joint_deg(ELBOW) - 20.0) < 0.5, 3.0), ros.joint_deg(ELBOW)
+    assert ros.wait(lambda: abs(ros.joint_deg(ELBOW) - 20.0) < 0.5, 3.0), (ros.joint_deg(ELBOW), ros.diag())
 
 
 def test_hold_lost_when_can_node_dies(stack, ros):
@@ -156,7 +174,8 @@ def test_hold_lost_when_can_node_dies(stack, ros):
 def test_servo_command(stack, ros):
     assert ros.call("arm", Trigger.Request()).success
     ros.send(ros.servo, [9], [120.0])
-    assert ros.wait(lambda: abs(ros.joint_deg("under_arm_to_wrist_pitch") - 30.0) < 1.0, 2.0)
+    assert ros.wait(lambda: abs(ros.joint_deg("under_arm_to_wrist_pitch") - 30.0) < 1.0, 2.0), \
+        (ros.joint_deg("under_arm_to_wrist_pitch"), ros.diag())
 
 
 def test_camera_topics(stack, ros):
@@ -251,3 +270,60 @@ def test_sigint_exits(ros):
     p.send_signal(signal.SIGINT)
     assert p.wait(timeout=3) == 0
     assert time.monotonic() - t < 3.0
+
+
+# ---------------------------------------------------------------- final-review fixes
+def _feedback_stats(seconds):
+    with can.Bus(interface="socketcan", channel=IFACE) as b:
+        t0 = time.monotonic()
+        stamps = []
+        while time.monotonic() - t0 < seconds:
+            m = b.recv(0.05)
+            if m is not None and m.is_extended_id and m.arbitration_id == 0x2901:
+                stamps.append(time.monotonic())
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    return len(stamps) / seconds, max(gaps) if gaps else float("inf")
+
+
+def test_feedback_rate_on_two_cores(ros):
+    """Review Focus 1: rendering must not starve the 50 Hz CAN feedback when CPU is scarce."""
+    ros.clear()
+    p = start(["taskset", "-c", "0,1", SIM, "--ros-args", "-p", f"can_interface:={IFACE}"])
+    try:
+        assert ros.wait(lambda: len(ros.msgs["color"]) > 0, 30.0)
+        rate, gap = _feedback_stats(3.0)
+    finally:
+        stop(p)
+    assert rate >= 45.0 and gap < 0.1, (rate, gap)
+
+
+def test_glfw_backend_without_display_runs_headless(ros):
+    """Review Focus 5 as compose runs it (MUJOCO_GL=glfw) but X is not reachable."""
+    ros.clear()
+    env = dict(os.environ, MUJOCO_GL="glfw", DISPLAY=":99")
+    p = start([SIM, "--ros-args", "-p", "viewer:=true", "-p", f"can_interface:={IFACE}"], env=env)
+    try:
+        assert ros.wait(lambda: len(ros.msgs["color"]) > 0, 30.0)
+    finally:
+        stop(p)
+
+
+def test_bad_fault_value_rejected_and_bus_alive(stack, ros):
+    r = ros.call("fault", SimFault.Request(motor_id=1, kind="temp", value=130.0))
+    assert r.success is False
+    time.sleep(0.5)
+    rate, gap = _feedback_stats(1.0)
+    assert rate >= 45.0, rate
+
+
+def test_reset_rejects_non_finite(stack, ros):
+    r = ros.call("reset", SimReset.Request(random_cube=False, x=float("nan"), y=0.26, yaw_deg=0.0, seed=-1))
+    assert r.success is False
+
+
+def test_reset_clears_faults(stack, ros):
+    assert ros.call("fault", SimFault.Request(motor_id=2, kind="silence", value=0.0)).success
+    assert ros.call("reset", SimReset.Request(random_cube=True, seed=-1)).success
+    time.sleep(1.5)
+    fb = ros.msgs["feedback"][-1]
+    assert fb.age_s[1] < 0.1, list(fb.age_s)

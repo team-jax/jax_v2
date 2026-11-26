@@ -18,6 +18,7 @@ services:
     working_dir: /ws
     environment:
       - PYTHONDONTWRITEBYTECODE=1
+      - PYTEST_ADDOPTS=-p no:cacheprovider
       - DISPLAY=${DISPLAY:-:0}
     stdin_open: true
     tty: true
@@ -31,10 +32,10 @@ services:
     working_dir: /ws
     environment:
       - PYTHONDONTWRITEBYTECODE=1
+      - PYTEST_ADDOPTS=-p no:cacheprovider
       - DISPLAY=${DISPLAY:-:0}
-      - MUJOCO_GL=glfw
     command: >
-      bash -c "scripts/build.sh && source /build/install/setup.bash &&
+      bash -c "scripts/build.sh && source /build/install/setup.bash && cd /tmp &&
                ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"
   test:
     image: jax:jazzy
@@ -46,6 +47,7 @@ services:
     working_dir: /ws
     environment:
       - PYTHONDONTWRITEBYTECODE=1
+      - PYTEST_ADDOPTS=-p no:cacheprovider
 
 volumes:
   jax_build:

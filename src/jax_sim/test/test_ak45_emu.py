@@ -96,3 +96,23 @@ def test_silence_and_power_cycle(table):
     e.step(0.01, 0.01, ALL0)
     e.power_cycle(1, 77.0)
     assert e.targets()[J1] is None and e.offsets_deg[1] == 77.0
+
+
+def test_fault_values_validated(table):
+    import pytest
+    e = emu(table)
+    for kind, v in (("temp", 130), ("temp", -129), ("error", 256), ("error", -1), ("temp", float("inf")), ("error", float("nan"))):
+        with pytest.raises(ValueError):
+            e.set_fault(1, kind, v)
+    e.set_fault(1, "temp", 127)
+    e.set_fault(1, "error", 255)
+    assert len(e.feedback_frames(ALL0, ALL0, ALL0)) == 4      # still packs
+
+
+def test_power_cycle_clears_faults(table):
+    e = emu(table)
+    e.set_fault(2, "silence")
+    e.set_fault(2, "error", 7)
+    e.power_cycle(2, 10.0)
+    frames = {f[0]: f for f in e.feedback_frames(ALL0, ALL0, ALL0)}
+    assert 0x2902 in frames and frames[0x2902][2][7] == 0

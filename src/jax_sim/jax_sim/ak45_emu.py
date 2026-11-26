@@ -83,12 +83,17 @@ class Ak45Emulator:
 
     def power_cycle(self, motor_id: int, new_offset_deg: float) -> None:
         self.offsets_deg[motor_id] = float(new_offset_deg)
+        self._faults[motor_id].clear()          # a rebooted motor starts clean
         self._cmd[motor_id] = None
         self._last_rx[motor_id] = None
         self._slew[motor_id] = None
 
     def set_fault(self, motor_id: int, kind: str, value: float = 0.0) -> None:
         f = self._faults[motor_id]
+        if kind in ("error", "temp"):
+            lo, hi = (0, 255) if kind == "error" else (-128, 127)     # uint8 / int8 on the wire
+            if not math.isfinite(value) or not lo <= value <= hi:
+                raise ValueError(f"{kind} must be {lo}..{hi}, got {value}")
         if kind == "silence":
             f["silence"] = True
         elif kind == "error":

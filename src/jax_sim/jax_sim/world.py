@@ -56,6 +56,11 @@ class WorldParams:
     aruco_dict: str = "DICT_4X4_50"
     aruco_id: int = 0
     aruco_size_m: float = 0.040
+    # A limp (unpowered) AK45 is a geared motor: back-driving it has friction and damping.
+    # Without these the hanging arm drifts/swings forever (frictionless pendulum). Not in the spec;
+    # chosen so a limp joint still falls under real gravity loads but stops on small ones.
+    ak45_damping: float = 0.5           # N*m*s/rad
+    ak45_frictionloss: float = 0.15     # N*m
 
 
 def _aruco_png(params: WorldParams, path: str) -> None:
@@ -133,6 +138,9 @@ class World:
             raise ValueError(f"URDF joints {sorted(names)} != joint table {sorted(isaac)}")
         for n in names:
             i = isaac[n]
+            if i <= 3:                                   # AK45 joints (Isaac 0-3)
+                spec.joint(n).damping = [params.ak45_damping, 0.0, 0.0]
+                spec.joint(n).frictionloss = params.ak45_frictionloss
             finger = i in FINGER_ISAAC
             if finger:
                 spec.joint(n).armature = FINGER_ARMATURE
@@ -248,6 +256,11 @@ class World:
             if self._powered[n]:
                 d.qfrc_applied[dof] = self._grav[dof]
         mujoco.mj_step(m, d)
+
+    def settle(self, seconds: float = 3.0) -> None:
+        """Run the physics with the current targets until things come to rest (start / reset)."""
+        for _ in range(int(round(seconds / TIMESTEP))):
+            self.step()
 
     # ------------------------------------------------------------------ cube
     def place_cube(self, x: float, y: float, yaw_rad: float) -> None:

@@ -7,9 +7,15 @@ Runs in wall-clock real time (the stack uses wall time). Threads: physics (0.002
 catch-up capped), CAN (receive + 50 Hz feedback + 10 Hz pressure by wall clock); rendering,
 truth, status and the optional viewer run on the ROS executor (main thread, owns the GL context).
 """
-import math
 import os
-import socket
+
+# The camera always renders offscreen with EGL, whatever MUJOCO_GL the environment has: with
+# MUJOCO_GL=glfw and no reachable X server MuJoCo aborts the process. The passive viewer uses
+# GLFW on its own, independent of this setting. Must be set before mujoco is imported.
+os.environ["MUJOCO_GL"] = "egl"
+
+import math  # noqa: E402
+import socket  # noqa: E402
 import sys
 import threading
 import time
@@ -30,6 +36,7 @@ from jax_common.joints import JointTable, default_table_path
 from jax_interfaces.srv import SimFault, SimReset
 from jax_sim.ak45_emu import Ak45Emulator
 from jax_sim.camera import CX, CY, FX, FY, HEIGHT, WIDTH, SimCamera, optical_pose_world
+from jax_sim.cube import sample_cube
 from jax_sim.stm_emu import StmEmulator
 from jax_sim.world import TIMESTEP, World, WorldParams
 
@@ -37,7 +44,7 @@ FEEDBACK_PERIOD = 0.02          # AK45 feedback 50 Hz
 PRESSURE_PERIOD = 0.1           # STM pressure frame every 100 ms
 BOOT_S = 0.5                    # AK45 feedback silent after a power cycle
 MAX_CATCH_UP = 50               # physics steps per wake-up before giving up on real time
-REF_X, REF_Y = -0.285, 0.26     # cube reference (model README 10)
+SETTLE_S = 3.0                  # let the limp arm come to rest at start and after a reset
 
 
 class SimNode(Node):
@@ -80,6 +87,7 @@ class SimNode(Node):
         self.rtf = 1.0
         if random_cube:
             self._place_random_cube()
+        self._power_on_pose()
 
         rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.pub_color = self.create_publisher(Image, "/camera/camera/color/image_raw", qos_profile_sensor_data)
@@ -123,10 +131,14 @@ class SimNode(Node):
         return {i: float(self.rng.uniform(-180.0, 180.0)) for i in (1, 2, 3, 4)}
 
     def _place_random_cube(self):
-        cells = np.argwhere(self.mask["valid"])
-        i, j = cells[self.rng.integers(len(cells))]
-        yaw = math.radians(self.rng.uniform(-45.0, 45.0))
-        self.world.place_cube(REF_X + float(self.mask["gx"][i]), REF_Y + float(self.mask["gy"][j]), yaw)
+        self.world.place_cube(*sample_cube(self.rng, self.mask))
+
+    def _power_on_pose(self):
+        """AK45s limp, servos at their power-on pose, everything at rest."""
+        t = {j.joint: None for j in self.table.joints if j.kind == "ak45"}
+        t.update(self.stm.targets())
+        self.world.set_targets(t)
+        self.world.settle(SETTLE_S)
 
     def _apply_targets(self, now):
         self.ak45.step(TIMESTEP, now, self.world.q())
@@ -145,11 +157,14 @@ class SimNode(Node):
             n = min(due - steps, MAX_CATCH_UP)
             if due - steps > MAX_CATCH_UP:              # cannot keep up: drop the backlog (slower than real time)
                 steps = due - MAX_CATCH_UP
-            with self.mu:
+            try:
                 for _ in range(max(0, n)):
-                    self._apply_targets(now)
-                    self.world.step()
-                    self.sim_time += TIMESTEP
+                    with self.mu:                       # per step: never block CAN for long
+                        self._apply_targets(now)
+                        self.world.step()
+                        self.sim_time += TIMESTEP
+            except Exception as e:                      # keep the simulator alive, say why
+                self.get_logger().error(f"physics step failed: {e!r}", throttle_duration_sec=5.0)
             steps += max(0, n)
             if now - window[0] >= 1.0:
                 self.rtf = (self.sim_time - window[1]) / (now - window[0])
@@ -160,29 +175,37 @@ class SimNode(Node):
         next_fb = time.monotonic()
         next_pr = next_fb
         while self.running:
-            msg = self.bus.recv(timeout=0.002)
-            now = time.monotonic()
-            if msg is not None and not msg.is_error_frame:
-                with self.mu:
-                    booting = self.boot_until.get(msg.arbitration_id & 0xFF, 0.0) > now
-                    if not (msg.is_extended_id and booting):       # a booting AK45 ignores commands
-                        self.ak45.on_frame(msg.arbitration_id, msg.is_extended_id, bytes(msg.data), now)
-                    self.stm.on_frame(msg.arbitration_id, msg.is_extended_id, bytes(msg.data))
-            out = []
-            if now >= next_fb:
-                next_fb = max(next_fb + FEEDBACK_PERIOD, now - FEEDBACK_PERIOD)
-                with self.mu:
-                    frames = self.ak45.feedback_frames(self.world.q(), self.world.qd(), self.world.tau())
-                out += [f for f in frames if self.boot_until[f[0] & 0xFF] <= now]   # silent while booting
-            if now >= next_pr:
-                next_pr = max(next_pr + PRESSURE_PERIOD, now - PRESSURE_PERIOD)
-                with self.mu:
-                    out.append(self.stm.pressure_frame(self.world.pad_forces()))
-            for arb, ext, data in out:
-                try:
-                    self.bus.send(can.Message(arbitration_id=arb, is_extended_id=ext, data=data))
-                except can.CanError as e:
-                    self.get_logger().warn(f"CAN send failed: {e}", throttle_duration_sec=5.0)
+            try:
+                next_fb, next_pr = self._can_once(next_fb, next_pr)
+            except Exception as e:                      # a bad frame/fault must not kill the bus
+                self.get_logger().error(f"CAN loop: {e!r}", throttle_duration_sec=5.0)
+                time.sleep(0.01)
+
+    def _can_once(self, next_fb, next_pr):
+        msg = self.bus.recv(timeout=0.002)
+        now = time.monotonic()
+        if msg is not None and not msg.is_error_frame:
+            with self.mu:
+                booting = self.boot_until.get(msg.arbitration_id & 0xFF, 0.0) > now
+                if not (msg.is_extended_id and booting):       # a booting AK45 ignores commands
+                    self.ak45.on_frame(msg.arbitration_id, msg.is_extended_id, bytes(msg.data), now)
+                self.stm.on_frame(msg.arbitration_id, msg.is_extended_id, bytes(msg.data))
+        out = []
+        if now >= next_fb:
+            next_fb = max(next_fb + FEEDBACK_PERIOD, now - FEEDBACK_PERIOD)
+            with self.mu:
+                frames = self.ak45.feedback_frames(self.world.q(), self.world.qd(), self.world.tau())
+            out += [f for f in frames if self.boot_until[f[0] & 0xFF] <= now]   # silent while booting
+        if now >= next_pr:
+            next_pr = max(next_pr + PRESSURE_PERIOD, now - PRESSURE_PERIOD)
+            with self.mu:
+                out.append(self.stm.pressure_frame(self.world.pad_forces()))
+        for arb, ext, data in out:
+            try:
+                self.bus.send(can.Message(arbitration_id=arb, is_extended_id=ext, data=data))
+            except can.CanError as e:
+                self.get_logger().warn(f"CAN send failed: {e}", throttle_duration_sec=5.0)
+        return next_fb, next_pr
 
     # --------------------------------------------------------------- ROS timers
     def _image(self, stamp, arr, encoding, step):
@@ -204,7 +227,8 @@ class SimNode(Node):
 
     def _render(self):
         with self.mu:
-            rgb, depth = self.camera.render()
+            self.camera.capture()               # fast: copies the state into the scenes
+        rgb, depth = self.camera.draw()         # slow GPU/llvmpipe work, without the lock
         stamp = self.get_clock().now().to_msg()
         self.pub_color.publish(self._image(stamp, rgb, "rgb8", WIDTH * 3))
         self.pub_depth.publish(self._image(stamp, depth, "16UC1", WIDTH * 2))
@@ -254,6 +278,9 @@ class SimNode(Node):
 
     # --------------------------------------------------------------- services
     def _on_reset(self, req, res):
+        if not req.random_cube and not all(math.isfinite(v) for v in (req.x, req.y, req.yaw_deg)):
+            res.success, res.message = False, "x, y, yaw_deg must be finite"
+            return res
         with self.mu:
             if req.seed >= 0:
                 self.rng = np.random.default_rng(req.seed)
@@ -266,6 +293,7 @@ class SimNode(Node):
                 self._place_random_cube()
             else:
                 self.world.place_cube(req.x, req.y, math.radians(req.yaw_deg))
+            self._power_on_pose()
             res.ak45_offset_deg = [self.ak45.offsets_deg[i] for i in (1, 2, 3, 4)]
         res.success, res.message = True, "robot power-cycled, cube placed"
         self.get_logger().info("reset: offsets " + ", ".join(f"{o:.1f}" for o in res.ak45_offset_deg))
