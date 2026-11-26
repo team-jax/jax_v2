@@ -126,7 +126,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ### 4.3 회전 방향(부호)과 영점 [요구: v1 참고, 2026-11-26]
 
-부호는 v1 `arm_control/calibration.json` 값을 그대로 `config/joints.yaml`에 옮긴다.
+부호는 v1 `arm_control/calibration.json` 값을 그대로 `src/jax_common/config/joints.yaml`에 옮긴다.
 
 | 모터 | 관절 (Isaac) | sign (v1) | 영점 |
 |---|---|---|---|
@@ -341,8 +341,8 @@ src/jax_devices/         ak45_node, finger_node, servo_node (Python)
 src/jax_vision/          vision_node (Python)
 src/jax_robot/           init_service, robot_service (Python), launch
 src/jax_policy/          모델·조회표·순운동학 (ROS 없는 Python)
-config/                  joints.yaml (번호·부호·한계·서보 zero), camera.yaml
-models/                  grasp_lift_25550.onnx, *.npz
+src/jax_common/          관절 표 config/joints.yaml(번호·부호·한계·서보 zero), 압력 모델 (ROS 없는 Python)
+models/deploy/           grasp_lift_25550.onnx, 조회표 *.npz (JaxIsaacLab에서 변환, SOURCE.md)
 models/robot_v3/         URDF_1109 + 메시 (JaxIsaacLab에서 복사, 가져옴)
 docs/ARCHITECTURE.md
 ```

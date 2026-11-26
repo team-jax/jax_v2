@@ -1,0 +1,22 @@
+# Motor <-> URDF joint table (docs/ARCHITECTURE.md §4.1-4.3, docs/TODO.md #6-8).
+# Values follow v1 arm_control/calibration.json (sign +1, servo zero 90 deg) except:
+#   F_ROT zero 175 (model turns RotationBody 0 -> -170 deg during the lift; TODO #7)
+#   finger joint2 limit 0-90 (zero 90 leaves 90-120 deg beyond servo 180; the model uses 0-60; TODO #7)
+# limit_deg: URDF V3 joint limits (model README 5.1) or the overrides above. The effective
+# limit of a servo joint is also cut to what servo 0-180 deg can reach (jax_common.joints).
+ak45:
+  - {id: 1, name: AK45_1, joint: shoulder_pitch_to_shoulder_roll, isaac: 0, sign: 1, limit_deg: [-45, 45]}
+  - {id: 2, name: AK45_2, joint: shoulder_roll_to_shoulder_yaw,   isaac: 1, sign: 1, limit_deg: [0, 50]}
+  - {id: 3, name: AK45_3, joint: shoulder_yaw_to_upper_arm,       isaac: 2, sign: 1, limit_deg: [-90, 240]}
+  - {id: 4, name: AK45_4, joint: upper_arm_to_under_arm,          isaac: 3, sign: 1, limit_deg: [-100, 100]}
+servo:
+  - {id: 0, name: F1_1,    joint: hand_base_to_finger_1_1,     isaac: 7,  sign: 1, zero_deg: 90,  limit_deg: [-90, 90]}
+  - {id: 1, name: F1_2,    joint: finger_1_1_to_finger_1_2,    isaac: 10, sign: 1, zero_deg: 90,  limit_deg: [0, 90]}
+  - {id: 2, name: F2_1,    joint: hand_base_to_finger_2_1,     isaac: 8,  sign: 1, zero_deg: 90,  limit_deg: [-90, 90]}
+  - {id: 3, name: F2_2,    joint: finger_1_2_to_finger_2_2,    isaac: 11, sign: 1, zero_deg: 90,  limit_deg: [0, 90]}
+  - {id: 4, name: F3_1,    joint: rotation_base_to_finger_3_1, isaac: 12, sign: 1, zero_deg: 90,  limit_deg: [-90, 90]}
+  - {id: 5, name: F3_2,    joint: finger_3_1_to_finger_3_2,    isaac: 13, sign: 1, zero_deg: 90,  limit_deg: [0, 90]}
+  - {id: 6, name: F_ROT,   joint: hand_base_to_rotation_base,  isaac: 9,  sign: 1, zero_deg: 175, limit_deg: [-180, 0]}
+  - {id: 7, name: W_X,     joint: wrist_yaw_to_hand_base,      isaac: 6,  sign: 1, zero_deg: 90,  limit_deg: [-120, 120]}
+  - {id: 8, name: W_YAW,   joint: wrist_pitch_to_wrist_yaw,    isaac: 5,  sign: 1, zero_deg: 90,  limit_deg: [-90, 90]}
+  - {id: 9, name: W_PITCH, joint: under_arm_to_wrist_pitch,    isaac: 4,  sign: 1, zero_deg: 90,  limit_deg: [-90, 90]}
