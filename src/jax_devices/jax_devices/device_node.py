@@ -19,7 +19,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 
 from jax_common.joints import JointTable, default_table_path
-from jax_common.pressure import adc10_to_force_n, decode_pressure
+from jax_common.pressure import adc10_to_force_n, decode_pressure, reorder_pads
 from jax_devices.core import CommandError, DeviceCore
 from jax_interfaces.msg import Ak45Feedback, CommandResult, MotorCommand, Pressure, PressureRaw
 from jax_interfaces.srv import SetPreset
@@ -50,6 +50,9 @@ class DeviceNode(Node):
         if kind == "ak45":
             self.create_subscription(Ak45Feedback, "/can/ak45/feedback", self._on_feedback, qos_profile_sensor_data)
         if dev == "finger":
+            # firmware sensor k+1 -> model pad order (README 6.1); wiring not decided yet (docs/TODO.md #1)
+            self.pressure_order = list(self.declare_parameter("pressure_order", [0, 1, 2, 3, 4, 5]).value)
+            reorder_pads(range(6), self.pressure_order)          # raises at start on a bad parameter
             self.pub_pressure = self.create_publisher(Pressure, "/finger/pressure", rel)
             self.create_subscription(PressureRaw, "/can/pressure_raw", self._on_pressure, rel)
         self.get_logger().info(f"{dev}_node: joints {[j.joint for j in self.core.joints]}; waiting for set_preset")
@@ -138,7 +141,7 @@ class DeviceNode(Node):
 
     def _on_pressure(self, raw: PressureRaw):
         try:
-            adc = decode_pressure(bytes(raw.data))
+            adc = reorder_pads(decode_pressure(bytes(raw.data)), self.pressure_order)
         except ValueError as e:
             self.get_logger().warn(f"pressure frame ignored: {e}", throttle_duration_sec=5.0)
             return

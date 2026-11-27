@@ -7,6 +7,7 @@ import threading
 import time
 
 import can
+import numpy as np
 import pytest
 import rclpy
 from ament_index_python.packages import get_package_prefix
@@ -16,7 +17,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
-from jax_interfaces.msg import CommandResult, Pressure
+from jax_interfaces.msg import CommandResult, Pressure, PressureRaw
 from jax_interfaces.srv import SetPreset
 
 IFACE = "vcan0"
@@ -290,3 +291,28 @@ def test_no_reply_from_can_node_times_out(stack, ros):
     assert ros.wait(lambda: len(ros.msgs["/ak45/command_result"]) >= 1, 2.0)
     r = ros.msgs["/ak45/command_result"][0]
     assert r.accepted is False and "can_node" in r.reason, r.reason
+
+
+def test_pressure_order_param(ros):
+    """finger_node maps firmware sensor k+1 to model pads with the pressure_order parameter (docs/TODO.md #1:
+    wiring not decided; default identity). Raw bytes 16..96 -> distinct counts, so the order is visible."""
+    from jax_common.pressure import adc10_to_force_n, byte_to_adc10
+    pub = ros.node.create_publisher(PressureRaw, "/can/pressure_raw", QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
+    raw = [16, 32, 48, 64, 80, 96]
+    for order, want_idx in ((None, [0, 1, 2, 3, 4, 5]), ([3, 4, 5, 0, 1, 2], [3, 4, 5, 0, 1, 2])):
+        args = [exe("jax_devices", "finger_node")]
+        if order is not None:
+            args += ["--ros-args", "-p", f"pressure_order:={order}"]
+        p = subprocess.Popen(args)
+        try:
+            ros.msgs["/finger/pressure"].clear()
+            assert ros.wait(lambda: pub.get_subscription_count() > 0, 10.0)
+            m = PressureRaw()
+            m.data = raw
+            assert ros.wait(lambda: pub.publish(m) or len(ros.msgs["/finger/pressure"]) > 0, 5.0)
+            got = ros.msgs["/finger/pressure"][-1]
+            want = [byte_to_adc10(raw[i]) / 1023.0 for i in want_idx]
+            assert np.allclose(got.adc01, want, atol=1e-6), (order, list(got.adc01), want)
+            assert np.allclose(got.force_n, [adc10_to_force_n(byte_to_adc10(raw[i])) for i in want_idx], rtol=1e-5)
+        finally:
+            stop(p)

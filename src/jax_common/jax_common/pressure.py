@@ -1,7 +1,8 @@
-"""Pressure pads: Marveldex RA12P FSR + 10 kOhm divider + 10-bit ADC (model README 6.3),
-and the PROVISIONAL CAN byte convention of frame 0x006 (docs/TODO.md #1):
-6 bytes, byte i = round(adc10_i / 1023 * 255), pads in model README 6.1 order.
-When TODO #1 is decided, only adc10_to_byte / byte_to_adc10 change.
+"""Pressure pads: Marveldex RA12P FSR + 10 kOhm divider + 10-bit ADC (model README 6.3), and the CAN frame
+0x006 of the STM32 firmware (team-jax/CAN_STM, branch feature/fsr-pressure-sensors, 54bacfd, Fsr_Send):
+6 bytes every 100 ms, byte k = 12-bit ADC of sensor k+1 >> 4 (divider 3V - FSR - pin - 10 kOhm - GND).
+The model works in 10-bit counts (adc10); adc10_to_byte / byte_to_adc10 convert. Which firmware sensor sits on
+which pad is not decided yet (docs/TODO.md #1): reorder_pads maps them, identity by default.
 """
 import math
 from typing import Sequence
@@ -47,11 +48,26 @@ def adc10_to_force_n(adc10: int, rc_kohm: float = 10.0) -> float:
 
 
 def adc10_to_byte(adc10: int) -> int:
-    return round(adc10 / 1023 * 255)
+    """Model 10-bit count -> firmware byte (12-bit ADC >> 4)."""
+    return round(adc10 / 1023 * 4095) >> 4
 
 
 def byte_to_adc10(b: int) -> int:
-    return round(b / 255 * 1023)
+    """Firmware byte -> model 10-bit count, at the middle of the 16-count bin (0 stays 0: no load)."""
+    if b <= 0:
+        return 0
+    return round(((b << 4) + 8) / 4095 * 1023)
+
+
+def reorder_pads(values, order=None) -> list:
+    """Firmware sensor order -> model pad order (README 6.1): pad k = values[order[k]]. None = identity."""
+    values = list(values)
+    if order is None:
+        return values
+    order = list(order)
+    if len(order) != N_PADS or sorted(order) != list(range(N_PADS)):
+        raise ValueError(f"pad order must be a permutation of 0..{N_PADS - 1}, got {order}")
+    return [values[i] for i in order]
 
 
 def encode_pressure(forces_n: Sequence[float]) -> bytes:
