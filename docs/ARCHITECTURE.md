@@ -205,6 +205,13 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ### 5.3 `vision_node` [요구 + 세부 제안]
 
+> 구현: 계획 6(`src/jax_vision`), 시뮬레이터 위 시험 완료(2026-11-27). **실물 미시험.**
+> - 방법: 큐브 윗면 ArUco 마커(`DICT_4X4_50` id 0, 40 mm, TODO #12 임시값 → 노드 파라미터)의 꼭짓점(`CORNER_REFINE_CONTOUR`) + 마커 안쪽 정렬 뎁스 중앙값 + TF `base_link ← 컬러 광학 좌표` → 마커 중심. 꼭짓점을 그 높이의 수평면에 되투영해 yaw를 구하고, 큐브 중심은 마커 중심에서 base z로 25 mm 아래다. PnP는 쓰지 않는다: 이 거리에서 40 mm 마커는 약 40 px라 PnP 거리가 15–24 mm 틀리거나 거울 해로 뒤집힌다(2026-11-27 합성 실험).
+> - 잰 최대 오차(시뮬 5자세, 자세마다 1.5 s): 위치 1.44 mm, 각도 0.22°. 기준 ≤ 3 mm, ≤ 1.5°(학습 허용치 ±5 mm, ±3°의 절반, 나머지는 실물 외부 보정 몫).
+> - 무효 규칙(`valid=false`, position 0, confidence 0, 지난 값을 내지 않음): 마커 못 봄(가려짐 포함), 꼭짓점이 화면 가장자리 4 px 안, ID 0 마커가 둘 이상, 마커 안쪽 뎁스가 절반 미만, 되투영한 변이 사양 ±20 % 밖, 마커 중심이 책상 윗면 + 25 mm 아래 또는 + 0.30 m 위(가짜 마커·바닥 반사), 큐브 중심이 놓는 범위(README 10) + 5 cm 밖, 기울기 13° 초과(손 안에서 기운 큐브는 위치가 25 mm·sin(기울기)만큼 틀어짐), camera_info 또는 TF 없음. 컬러와 뎁스 짝(stamp, slop 20 ms)마다 하나를 내고, `header.stamp`는 컬러 stamp다. `confidence`는 마커 안쪽에서 뎁스가 있는 픽셀 비율이다(확률 아님).
+> - 실행: `ros2 launch jax_vision vision.launch.py`(bringup 연결은 합칠 때). 실물 RealSense 드라이버는 `align_depth.enable:=true`가 필요하다(정렬 뎁스 토픽이 없으면 `/vision/cube`도 없다). 렌즈 왜곡은 무시하고 K만 쓴다(`camera_info.d`가 0이 아니면 한 번 경고).
+> - 전송 주의: 848×480 영상(1.2 MB)은 Fast DDS 기본 공유 메모리 세그먼트(512 KB)보다 커서 UDP로 가고, 호스트가 바쁘면 best-effort 프레임이 무더기로 빠진다(부하 25에서 100장 중 40장 도착). 시험은 `src/jax_vision/test/fastdds_shm.xml`(16 MB 세그먼트)로 막았다. 실물/시뮬 스택에도 같은 설정이 필요한지는 아직 정하지 않았다.
+
 - 입력: RealSense 컬러 + 정렬된 뎁스.
 - 처리: 책상 위 50 mm 큐브를 검출하고 3D 중심과 세로축 각도를 구한다. 카메라 → 로봇 좌표 외부 보정값은 파라미터로 받는다.
 - 출력 `/vision/cube` (`jax_interfaces/CubeState`):
