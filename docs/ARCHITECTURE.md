@@ -249,6 +249,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - 다시 init해도 정지 창(3단계)은 반드시 통과해야 한다. `/init`은 한 번에 하나만 돌고, 도는 중에 온 호출은 "init already running"으로 거부한다.
 > - 정지 창 1.0 s: 위치 범위 < 0.2°, |ERPM| < 100. 책상 높이: 뎁스 점을 `base_link`로 옮겨 가장 넓은 수평면의 z(5 mm 히스토그램 최빈값 중앙값) → 어깨축(1.2125)까지 거리, 47.25 ± 1.0 cm 밖이면 거부. `skip_table_check`로 건너뛸 수 있다.
 > - 8단계(vision_node 확인)는 계획 6에서 붙인다.
+> - **쉬는 동안의 구독(2026-11-27):** 쉬는 동안에는 `/can/status`(2 Hz)와 `/tf_static`(래치, 처음부터 받아 두어 `/init` 때 카메라 위치를 안다)만 구독한다. AK45 피드백(50 Hz)과 명령 결과(robot_service가 돌 때 180 Hz)는 `/init`이 도는 동안, 카메라 뎁스·camera_info(30 Hz)와 `/tf`(joint_state_merger가 있으면 30 Hz)는 책상 높이를 재는 동안에만 구독한다. `/tf_static`까지 `/init` 때 새로 구독했더니, 부하가 큰 호스트에서 갓 띄운 스택의 첫 `/init`이 2 s 안에 카메라 TF를 못 받아 실패했다. 전에는 이것을 늘 MultiThreadedExecutor로 받느라 쉬는 동안 CPU 22–46 %(vcan 시뮬, 호스트 부하에 따라; dds-udp 보고 50–60 %)를 썼고, 지금은 0.4–8 %(대개 1–3 %). 카메라 영상이 약 절반, 나머지는 파이썬 실행기로 받는 AK45 피드백과 TF였다. 피드백 구독이 새로 생기므로 정지 창(1.0 s)은 첫 피드백이 온 뒤부터 잰다(1 s 안에 안 오면 전과 같이 "too few feedback samples"). 책상 높이 계산은 그대로다.
 
 서비스 `/init` (`jax_interfaces/srv/Init`, 응답: 성공 여부, 모터별 프리셋, 실패 이유).
 
@@ -294,6 +295,16 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - **중단 조건**(그 틱부터 더 보내지 않음 → can_node가 마지막 AK45 목표를 재송신, 서보는 마지막 PWM 유지 = 그 자리 유지): 취소 → `canceled`; `/can/status` ERROR·`estop`·`armed≠true`, 명령 거부·결과 없음(0.5 s), AK45 추종 |측정 − 보낸 목표| > 10°가 0.5 s, 압력 0.5 s 넘게 없음, `ChainError`, raise·settle·push 단계에서 큐브 못 봄 120스텝(2 s) 초과 → `aborted`. grasp·return에서는 가림이 정상이라 체인 자체 시한(10 s / 5 s)에 맡긴다(TODO #9).
 > - **사용자 결정(2026-11-27):** ① AK45 송신 누락 허용: `/ak45/command_result`에서 id가 "id N: tx dropped (resend will retry)"로 빠진 경우(can_node가 목표를 저장하고 10 Hz로 재송신)는 모터마다 **연속 3틱까지** 넘기고 4틱째에 중단("ak45 N: tx dropped 4 ticks in a row"). 다른 이유로 빠진 AK45 id, 빠진 손가락·서보 id(재송신 없음)는 바로 중단. ② 추종 감시로 중단할 때만 `/ak45/state`의 **측정 각도로 `/ak45/command` 한 번**을 보내 AK45를 그 자리에 세운 뒤 멈춘다(같은 잠금 안에서 보내 이것이 마지막 명령). 다른 중단(취소, 비상정지, 거부 …)은 마지막 목표 유지 그대로.
 > - **최종 리뷰 수정(2026-11-27):** 결과 콜백이 끝낸 뒤 틱이 한 번 더 보내지 않도록 송신은 실행 잠금 안에서 결과 여부를 확인; 한 번에 하나 잠금은 execute에서 잡음(ACCEPT 뒤 execute가 안 불려도 새지 않음); `/vision/cube`의 `frame_id`가 `base_link`가 아니면 `valid=false`로 봄; 시작할 때 `/can/status`가 1.5 s 이내이고 `ak45_1`–`ak45_4`가 모두 `None`이어야 함; 종료(Ctrl-C) 때 실행 중인 목표를 "shutting down"으로 끝냄.
+> - **실행기(2026-11-27):** 모든 콜백을 rclpy `EventsExecutor`(스레드 하나)로 돌린다. execute 콜백은 async로 실행 종료(`finish()`가 완료하는 Future)를 기다리고, 시작 때 `/can/status` 대기(2 s)도 1회용 타이머로 기다린다. 어디서도 블록하면 안 된다. 전에는 `MultiThreadedExecutor(6)`가 시간 대부분을 파이썬 대기 집합 재구성과 스레드 사이 넘김에 써서, 부하가 있으면 60 Hz 틱이 11–19 Hz(체인 시간/실제 시간 0.20–0.31)로 떨어졌다 → 잡기 시간 초과, 장치 끊김 감지 0.642 s(틱 안에서 검사), 실물 동작 3–5배 느림. vcan 시뮬 sim_truth 잡기 측정(반 코어 = robot_service와 바쁜 루프를 CPU 하나에 고정):
+>
+>   | 실행기 (async execute) | 반 코어: 체인/실제, `/ak45/command` | 제한 없음: 체인/실제, CPU | 쉴 때 CPU |
+>   |---|---|---|---|
+>   | MultiThreaded(6) | 0.67–0.68, 40–41 Hz, 추종 중단 | 0.963–0.992, 93–97 % | 10 % |
+>   | SingleThreaded | 1.000, 60.1 Hz (CPU 37–41 %) | 1.000, 65–66 % | 7 % |
+>   | **Events** | **1.000, 60.1 Hz (CPU 26–28 %)** | **1.000, 47–49 %** | **1 %** |
+>
+>   실행기만으로 반 코어에서 60 Hz를 지키므로 전용 제어 스레드는 두지 않는다(스레드를 두면 GIL을 다투고 상태 스냅샷 잠금이 늘어난다). 시험 `test_sim_truth_grasp_runs_in_real_time_on_half_a_core`: 반 코어에서 체인/실제 ≥ 0.95, raise 첫 5 s `/ak45/command` ≥ 57 Hz, `done`.
+> - **정책 추론 스레드(2026-11-27, 코디네이터 승인):** jax_policy `OnnxPolicy`는 onnxruntime을 스레드 하나(intra/inter op 1)로 돌린다. 기본값(코어 수만큼의 스레드 풀)은 추론마다 뒤에서 바쁘게 기다려 60 Hz에서 코어 하나를 썼다(103 % → 1.0 %, 추론 0.13 ms 그대로). robot_service CPU: 제한 없음 43–48 % → 12 %, 반 코어 26–28 % → 11 %, 60.1 Hz·체인/실제 1.000 그대로.
 > - **RViz:** `joint_state_merger`가 `/ak45|finger|servo/state`를 14관절 `/joint_states`(30 Hz, 안 온 관절 0)로 합쳐 `robot_state_publisher` → TF → RViz2 RobotModel(`/robot_description`). `rviz:=true`로 `jax_bringup/rviz/jax.rviz`(Fixed Frame `base_link`, RobotModel, TF, 컬러 영상 `/camera/camera/color/image_raw`, 큐브 마커).
 > - **시뮬 시험에서 본 것:** 호스트 CPU가 바쁠 때(부하 13–21/16코어) 시뮬레이터(Python)의 AK45 피드백이 0.2–1.5 s 끊겨 can_node의 200 ms 감시가 AK45를 막는다(`NoFeedback`) → `/init` 실패·잡기 중단. 안전 동작으로는 맞다. `manual` 출처는 처음 계획대로 "세 손가락 모두"에 걸었을 때 손가락 1이 0.3 N 아래에 머무는 동안 실제 큐브가 이미 들려 추정이 약 3 cm 늦었고 정책이 큐브를 놓쳤다(1/3 성공) → 쥠 조건을 README 7.8로 바꾼 뒤 5/5.
 

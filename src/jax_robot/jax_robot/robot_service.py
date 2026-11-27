@@ -1,9 +1,13 @@
 """robot_service: /robot/grasp (docs/ARCHITECTURE.md §5.5, plan 5 Task 3).
 
-One goal at a time. The execute callback checks the start conditions, builds a jax_policy Chain and waits;
-a 60 Hz timer steps the chain, sends the 14 targets to /ak45|finger|servo/command and checks every
-/{dev}/command_result. On any stop condition the timer simply stops sending: can_node keeps re-sending the
-last AK45 targets and the servos keep their last PWM, so the arm holds where it is (§8 rule 5).
+One goal at a time. The execute callback (async) checks the start conditions, builds a jax_policy Chain and
+awaits the run's end; a 60 Hz timer steps the chain, sends the 14 targets to /ak45|finger|servo/command and
+checks every /{dev}/command_result. On any stop condition the timer simply stops sending: can_node keeps
+re-sending the last AK45 targets and the servos keep their last PWM, so the arm holds where it is (§8 rule 5).
+
+Executor: rclpy EventsExecutor, one thread for every callback. A MultiThreadedExecutor spent most of its time
+rebuilding wait sets in Python and handing callbacks between threads; under load the tick fell to 11-19 Hz
+(chain time 0.2-0.3x wall time). Nothing here may block: the execute callback awaits, it never sleeps.
 
 Start (else aborted, nothing sent): /can/status OK/WARN, armed, not e-stopped; all 14 joints within 3 deg of 0
 (AK45 measured, servos last sent: the chain starts from the hanging pose); fresh /finger/pressure; a cube from
@@ -22,10 +26,11 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import PoseStamped
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException
+from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.task import Future
 from sensor_msgs.msg import JointState
 from visualization_msgs.msg import Marker
 
@@ -74,18 +79,19 @@ class _Run:
         self.ticks = 0
         self.last = None               # last StepOutput
         self.q_sent = np.zeros(14)
-        self.done = threading.Event()
         self.outcome = None            # (stage, message)
+        self.ended = Future()          # done with the outcome; the async execute awaits it
         self.lock = threading.Lock()
 
     def finish(self, stage, message, final=None):
         """End the run once. `final` (a last publish) runs inside the lock, so no tick can send after it."""
         with self.lock:
-            if self.outcome is None:
-                self.outcome = (stage, message)
-                if final is not None:
-                    final()
-        self.done.set()
+            if self.outcome is not None:
+                return
+            self.outcome = (stage, message)
+            if final is not None:
+                final()
+        self.ended.set_result(self.outcome)
 
     def send_if_running(self, send) -> bool:
         """Publish only while the run has no outcome; finish() waits for a send in progress (final review #1)."""
@@ -118,8 +124,6 @@ class RobotService(Node):
         self.kin = Kinematics(urdf)
         self.policy = OnnxPolicy(f"{deploy}/grasp_lift_25550.onnx")
 
-        self.cb = ReentrantCallbackGroup()
-        self.tick_group = MutuallyExclusiveCallbackGroup()
         rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
         self.status = None
         self.status_t = None
@@ -130,22 +134,19 @@ class RobotService(Node):
         self.sim_truth = SimTruthCube()
         self.run = None
         self.busy = threading.Lock()   # one goal at a time (taken in _execute)
-        self.shutting_down = False
         sub = self.create_subscription
-        sub(DiagnosticArray, "/can/status", self._on_status, rel, callback_group=self.cb)
+        sub(DiagnosticArray, "/can/status", self._on_status, rel)
         for d in DEVICES:
-            sub(JointState, f"/{d}/state", lambda m, d=d: self._on_state(d, m), rel, callback_group=self.cb)
-            sub(CommandResult, f"/{d}/command_result", lambda m, d=d: self._on_result(d, m), rel,
-                callback_group=self.cb)
-        sub(Pressure, "/finger/pressure", self._on_pressure, rel, callback_group=self.cb)
-        sub(CubeState, "/vision/cube", self._on_vision, qos_profile_sensor_data, callback_group=self.cb)
-        sub(PoseStamped, "/sim/truth/cube", self._on_sim_truth, rel, callback_group=self.cb)
+            sub(JointState, f"/{d}/state", lambda m, d=d: self._on_state(d, m), rel)
+            sub(CommandResult, f"/{d}/command_result", lambda m, d=d: self._on_result(d, m), rel)
+        sub(Pressure, "/finger/pressure", self._on_pressure, rel)
+        sub(CubeState, "/vision/cube", self._on_vision, qos_profile_sensor_data)
+        sub(PoseStamped, "/sim/truth/cube", self._on_sim_truth, rel)
         self.pubs = {d: self.create_publisher(JointState, f"/{d}/command", rel) for d in DEVICES}
         self.marker_pub = self.create_publisher(Marker, "/robot/cube_marker", rel)
         self.server = ActionServer(self, Grasp, "/robot/grasp", execute_callback=self._execute,
-                                   goal_callback=self._on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT,
-                                   callback_group=self.cb)
-        self.create_timer(DT, self._tick, callback_group=self.tick_group)
+                                   goal_callback=self._on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT)
+        self.create_timer(DT, self._tick)
         self.get_logger().info("robot_service ready: /robot/grasp (after /init, arm hanging)")
 
     # ------------------------------------------------------------- inputs
@@ -210,11 +211,20 @@ class RobotService(Node):
     def _now_s(self):
         return self.get_clock().now().nanoseconds * 1e-9
 
-    def _start(self, goal_handle):
+    async def _sleep(self, seconds):
+        """Wait inside the async execute without blocking the executor (one-shot timer)."""
+        f = Future()
+        timer = self.create_timer(seconds, lambda: f.done() or f.set_result(None))
+        try:
+            await f
+        finally:
+            self.destroy_timer(timer)
+
+    async def _start(self, goal_handle):
         g = goal_handle.request
         end = time.monotonic() + STATUS_WAIT_S          # like init_service: the first /can/status (2 Hz) may
         while self.status is None and time.monotonic() < end:   # still be in DDS discovery
-            time.sleep(0.02)
+            await self._sleep(0.02)
         why = self._bus_problem(start=True)
         if why:
             raise GraspError(why)
@@ -253,7 +263,8 @@ class RobotService(Node):
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
-    def _execute(self, goal_handle):
+    async def _execute(self, goal_handle):
+        """Async: awaits the run's end (finish()), so no executor thread is held for the whole goal."""
         res = Grasp.Result()
         if not self.busy.acquire(blocking=False):            # accepted next to a running goal
             res.success, res.stage, res.message = False, "aborted", "another goal is running"
@@ -262,17 +273,14 @@ class RobotService(Node):
             return res
         try:
             try:
-                run = self._start(goal_handle)
+                run = await self._start(goal_handle)
             except GraspError as e:
                 res.success, res.stage, res.message = False, "aborted", str(e)
                 self.get_logger().error(f"grasp refused: {e}")
                 goal_handle.abort()
                 return res
             self.run = run
-            while not run.done.wait(0.1):        # final review #5: never block shutdown
-                if not rclpy.ok() or self.shutting_down:
-                    run.finish("aborted", "robot_service shutting down (holding the last targets)")
-            stage, message = run.outcome
+            stage, message = await run.ended     # set once by finish(): tick, result callback or shutdown
             res.stage, res.message = stage, message
             res.success = stage == "done"
             if run.last is not None and run.last.handover is not None:
@@ -404,17 +412,17 @@ def main():
     node = None
     try:
         node = RobotService()
-        ex = MultiThreadedExecutor(num_threads=6)
+        ex = EventsExecutor()
         ex.add_node(node)
         ex.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         if node is not None:
-            node.shutting_down = True
-            run = node.run
+            run = node.run                       # Ctrl-C: end the run, so no tick sends after this
             if run is not None:
                 run.finish("aborted", "robot_service shutting down (holding the last targets)")
+                node.get_logger().error(f"grasp {run.outcome[0]}: {run.outcome[1]}")   # the executor has stopped
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

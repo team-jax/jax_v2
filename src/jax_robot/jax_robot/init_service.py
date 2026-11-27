@@ -4,6 +4,11 @@ Order: CAN status -> AK45 feedback window (healthy, still) -> table height (came
 presets (kept if the motor did not reboot, else measured) -> device nodes connected to can_node ->
 set_preset x3 -> /can/arm -> AK45 hold at the current pose -> servos to the start pose (0 rad).
 Nothing changes if a check before arming fails; a failure after arming triggers /can/estop.
+Idle, init_service subscribes to /can/status (2 Hz) and /tf_static (latched; kept from the start like the old
+TransformListener, so the camera pose is known at /init). Everything else it reads is subscribed while an /init
+runs: AK45 feedback (50 Hz) and the command results (180 Hz while robot_service runs) for the whole /init; the
+camera depth image, camera_info (30 Hz) and /tf (30 Hz with joint_state_merger) for the table check. Through a
+MultiThreadedExecutor these cost 22-46 % CPU idle in the sim stack (dds-udp report: 50-60 %); now 0.4-8 %.
 """
 import math
 import threading
@@ -16,11 +21,12 @@ from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_srvs.srv import Trigger
-from tf2_ros import Buffer, TransformListener
+from tf2_msgs.msg import TFMessage
+from tf2_ros import Buffer
 
 from jax_common.joints import JointTable, ak45_joint_deg, default_table_path
 from jax_interfaces.msg import Ak45Feedback, CommandResult
@@ -66,15 +72,13 @@ class InitService(Node):
         self.depth = None
         self.K = None
         self.results = {d: deque(maxlen=200) for d in ("ak45", "finger", "servo")}
-        sub = self.create_subscription
-        sub(DiagnosticArray, "/can/status", self._on_status, rel, callback_group=self.cb)
-        sub(Ak45Feedback, "/can/ak45/feedback", self._on_feedback, qos_profile_sensor_data, callback_group=self.cb)
-        sub(Image, DEPTH_TOPIC, lambda m: setattr(self, "depth", m), qos_profile_sensor_data, callback_group=self.cb)
-        sub(CameraInfo, INFO_TOPIC, lambda m: setattr(self, "K", np.array(m.k).reshape(3, 3)), qos_profile_sensor_data,
-            callback_group=self.cb)
-        for d in self.results:      # rclpy inspects the callback signature: no bare builtin methods
-            sub(CommandResult, f"/{d}/command_result", lambda m, q=self.results[d]: q.append(m), rel,
-                callback_group=self.cb)
+        self.init_subs = []                      # feedback + command results, only while /init runs (_listen)
+        self.camera_subs = []                    # depth + camera_info + /tf, only while /init measures the table
+        self.tf = Buffer()
+        self.create_subscription(DiagnosticArray, "/can/status", self._on_status, rel, callback_group=self.cb)
+        self.create_subscription(TFMessage, "/tf_static", self._on_tf_static,     # QoS as tf2_ros TransformListener
+                                 QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+                                 callback_group=self.cb)
         self.pubs = {d: self.create_publisher(JointState, f"/{d}/command", rel) for d in ("ak45", "finger", "servo")}
         self.cli = {
             "ak45": self.create_client(SetPreset, "/ak45/set_preset", callback_group=self.cb),
@@ -83,8 +87,6 @@ class InitService(Node):
             "arm": self.create_client(Trigger, "/can/arm", callback_group=self.cb),
             "estop": self.create_client(Trigger, "/can/estop", callback_group=self.cb),
         }
-        self.tf = Buffer()
-        self.tf_listener = TransformListener(self.tf, self, spin_thread=False)
         self.create_service(Init, "/init", self._on_init, callback_group=self.cb)
         self.get_logger().info("init_service ready: call /init with the arm hanging still")
 
@@ -92,6 +94,14 @@ class InitService(Node):
     def _on_status(self, msg):
         if msg.status:
             self.status = msg.status[0]
+
+    def _on_tf_static(self, msg):
+        for t in msg.transforms:
+            self.tf.set_transform_static(t, "default_authority")
+
+    def _on_tf(self, msg):
+        for t in msg.transforms:
+            self.tf.set_transform(t, "default_authority")
 
     def _on_feedback(self, fb):
         self.samples.append((time.monotonic(), Sample(list(fb.position_deg), list(fb.speed_erpm), list(fb.age_s),
@@ -174,6 +184,38 @@ class InitService(Node):
                                 + "; ".join(f"{d}_node: {why}" for d, why in missing.items()))
             time.sleep(0.1)
 
+    def _listen(self, table):
+        """Subscribe to what /init reads; samples, results and frames from before this call are not used."""
+        self.samples.clear()
+        for q in self.results.values():
+            q.clear()
+        sub, rel = self.create_subscription, QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        self.init_subs = [sub(Ak45Feedback, "/can/ak45/feedback", self._on_feedback, qos_profile_sensor_data,
+                              callback_group=self.cb)]
+        for d in self.results:      # rclpy inspects the callback signature: no bare builtin methods
+            self.init_subs.append(sub(CommandResult, f"/{d}/command_result", lambda m, q=self.results[d]: q.append(m),
+                                      rel, callback_group=self.cb))
+        if table:
+            self.depth = self.K = None
+            qos = qos_profile_sensor_data
+            self.camera_subs = [
+                sub(Image, DEPTH_TOPIC, lambda m: setattr(self, "depth", m), qos, callback_group=self.cb),
+                sub(CameraInfo, INFO_TOPIC, lambda m: setattr(self, "K", np.array(m.k).reshape(3, 3)), qos,
+                    callback_group=self.cb),
+                sub(TFMessage, "/tf", self._on_tf, 100, callback_group=self.cb)]
+
+    def _unlisten_camera(self):
+        for s in self.camera_subs:
+            self.destroy_subscription(s)
+        self.camera_subs = []
+        self.depth = None
+
+    def _unlisten(self):
+        self._unlisten_camera()
+        for s in self.init_subs:
+            self.destroy_subscription(s)
+        self.init_subs = []
+
     def _blocks(self):
         return effective_blocks({v.key: v.value for v in self.status.values})
 
@@ -207,8 +249,10 @@ class InitService(Node):
             res.success, res.message = False, "init already running"
             return res
         try:
+            self._listen(table=not req.skip_table_check)
             return self._run_init(req, res)
         finally:
+            self._unlisten()
             self.busy.release()
 
     def _run_init(self, req, res):
@@ -218,7 +262,11 @@ class InitService(Node):
             self._wait(lambda: self.status is not None, SERVICE_TIMEOUT_S, "/can/status (is can_node running?)")
             if _level(self.status.level) >= _level(DiagnosticStatus.ERROR):
                 raise InitError(f"CAN bus: {self.status.message}")
-            # 2-3. feedback window
+            # 2-3. feedback window, from the first sample on (the feedback subscription is new; none in 1 s:
+            # the window reports too few samples)
+            end = time.monotonic() + WINDOW_S
+            while not self.samples and time.monotonic() < end:
+                time.sleep(0.01)
             start = time.monotonic()
             time.sleep(WINDOW_S)
             window = [s for (t, s) in list(self.samples) if t >= start]
@@ -228,6 +276,7 @@ class InitService(Node):
             # 4. table height
             if not req.skip_table_check:
                 res.table_d_m = self._table_d()
+                self._unlisten_camera()
             # 5. presets
             presets, new, why2 = plan_presets(self._blocks(), self.presets, measured)
             if presets is None:

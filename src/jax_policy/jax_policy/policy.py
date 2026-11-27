@@ -5,7 +5,11 @@ import onnxruntime as ort
 
 class OnnxPolicy:
     def __init__(self, path: str):
-        self.session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        # one thread: the default intra-op pool (one thread per core) spin-waits after every run; at 60 Hz that
+        # cost about a core for a 0.13 ms inference (robot_service, 2026-11-27)
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = so.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(path, sess_options=so, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
 
     def __call__(self, obs45) -> np.ndarray:

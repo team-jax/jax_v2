@@ -205,6 +205,39 @@ def test_skip_table_check(stack, ros):
     assert r.success and math.isnan(r.table_d_m), r.message
 
 
+DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
+INFO_TOPIC = "/camera/camera/color/camera_info"
+IDLE_TOPICS = ["/can/status", "/tf_static"]
+INIT_TOPICS = {DEPTH_TOPIC, INFO_TOPIC, "/tf", "/can/ak45/feedback", "/ak45/command_result", "/finger/command_result",
+               "/servo/command_result"}
+
+
+def init_service_topics(ros):
+    """Topics init_service subscribes to, as this node's graph sees them (None before discovery)."""
+    try:
+        return sorted(t for t, _ in ros.node.get_subscriber_names_and_types_by_node("init_service", "/"))
+    except Exception:
+        return None
+
+
+def test_idle_init_service_listens_to_can_status_and_static_tf_only(stack, ros):
+    """dds-udp report 2026-11-27: idle init_service took 50-60 % CPU. Every input but /can/status (2 Hz) and
+    /tf_static (latched, kept from the start so the camera pose is known at /init) is used only inside /init: camera
+    depth image + camera_info (30 Hz), AK45 feedback (50 Hz), command results (180 Hz while robot_service runs),
+    /tf (30 Hz with joint_state_merger). They are subscribed only while /init runs."""
+    c = ros.node.create_client(Init, "/init")
+    assert c.wait_for_service(timeout_sec=15.0)
+    time.sleep(2.0)                                       # init_service's endpoints reach this node's graph
+    assert init_service_topics(ros) == IDLE_TOPICS, init_service_topics(ros)
+    seen = set()
+    f = c.call_async(Init.Request(skip_table_check=False))
+    assert ros.wait(lambda: seen.update(init_service_topics(ros) or []) or f.done(), 20.0), "/init reply"
+    r = f.result()
+    assert r.success and abs(r.table_d_m - 0.4725) < 0.005, (r.message, r.table_d_m)
+    assert INIT_TOPICS <= seen, sorted(INIT_TOPICS - seen)
+    assert ros.wait(lambda: init_service_topics(ros) == IDLE_TOPICS, 3.0), init_service_topics(ros)
+
+
 # ---------------------------------------------------------------- final-review fixes
 def wait_still(ros, seconds=0.5, timeout=5.0):
     """Wait until every AK45 reports |ERPM| < 100 for `seconds`."""

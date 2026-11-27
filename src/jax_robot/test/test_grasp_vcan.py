@@ -5,6 +5,7 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -405,6 +406,39 @@ def test_vision_hidden_before_the_grip_latches_at_grip_onset(stack, ros):
         stop_relay.set()
         th.join(1.0)
         ros.node.destroy_subscription(pressure_sub)
+
+
+def share_one_cpu(pid):
+    """Pin every thread of process `pid` and a new busy loop to one CPU, so the process gets about half a core.
+    Threads it starts later inherit the pin. Returns the busy loop (kill it)."""
+    cpu = sorted(os.sched_getaffinity(0))[-1]
+    for tid in os.listdir(f"/proc/{pid}/task"):
+        os.sched_setaffinity(int(tid), {cpu})
+    return subprocess.Popen([sys.executable, "-c", "while True: pass"],
+                            preexec_fn=lambda: os.sched_setaffinity(0, {cpu}))
+
+
+def test_sim_truth_grasp_runs_in_real_time_on_half_a_core(stack, ros):
+    """The 60 Hz loop must keep chain time = wall time with CPU to spare. Here robot_service shares one CPU with a
+    busy loop (about half a core), like a host busy with other processes (the full suite runs packages in
+    parallel). dds-udp report 2026-11-27: under load the tick ran at 11.5-18.7 Hz (chain/wall 0.20-0.31), so
+    grasps ran out of time, and device-lost detection, which runs in the tick, took 0.642 s."""
+    init(ros)
+    hog = share_one_cpu(stack["robot"].pid)
+    try:
+        n0 = len(ros.commands)
+        run = Run(ros, "sim_truth")
+        assert run.accepted
+        res = run.wait_result(60.0)
+    finally:
+        hog.kill()
+        hog.wait()
+    fb_t, fb = list(run.fb_t), list(run.fb)
+    ratio = (fb[-1].t - fb[0].t) / (fb_t[-1] - fb_t[0])
+    t0 = fb_t[0]                                                  # first feedback: tick 1, stage raise
+    raise_hz = sum(1 for a, d, _ in list(ros.commands)[n0:] if d == "ak45" and t0 <= a < t0 + 5.0) / 5.0
+    assert ratio >= 0.95 and raise_hz >= 57.0, (round(ratio, 3), raise_hz, res.stage, res.message)
+    assert res.success and res.stage == "done", res.message
 
 
 def test_sigint_during_goal_exits(stack, ros):
