@@ -5,12 +5,16 @@ participant-wide send mutex for every write; the shared-memory transport's Port:
 it). The receive thread published /can/pressure_raw itself, so it waited too, AK45 feedback piled up unprocessed and
 the next frame latched NeedsRearm (a gap >= feedback_timeout_ms).
 
-The storm does not stall anything inside an isolated test container, so this test injects the stall: can_node runs
+The same stall must not pause the AK45 hold resend either (§5.1): while robot_service holds a pose it publishes
+nothing, and can_node keeps resending the last targets at 10 Hz. The motor lets go when the resend stops.
+
+The storm does not stall anything inside an isolated test container, so these tests inject the stall: can_node runs
 with an LD_PRELOAD shim that holds one IPv4 send (Fast DDS UDP) for 0.4 s once a second, i.e. inside that same send
 mutex. CAN tx (write() on a raw CAN socket) is not touched. sim_node feeds the bus from its own process.
 """
 import os
 import signal
+import struct
 import subprocess
 import threading
 import time
@@ -24,7 +28,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from std_srvs.srv import Trigger
 
-from jax_interfaces.msg import Ak45Feedback, PressureRaw
+from jax_interfaces.msg import Ak45Feedback, CommandResult, MotorCommand, PressureRaw
 
 IFACE = "vcan0"
 CAN_NODE = os.path.join(get_package_prefix("jax_can"), "lib", "jax_can", "can_node")
@@ -33,6 +37,9 @@ STALL_S = 0.4
 PERIOD_S = 1.0
 WINDOW_S = 6.0
 BAD = ("NoFeedback", "NeedsRearm")
+AK45_IDS = (1, 2, 3, 4)
+RESEND_HZ = 10.0
+MAX_RESEND_GAP_S = 0.15
 
 pytestmark = pytest.mark.skipif(not os.path.exists(f"/sys/class/net/{IFACE}"), reason="vcan0 not present")
 
@@ -139,11 +146,14 @@ class Ros:
         self.node = rclpy.create_node("test_can_node_dds_stall")
         rel = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         self.feedback, self.status, self.pressure = [], [], []     # (monotonic arrival, msg)
+        self.results = []
         sub = self.node.create_subscription
         sub(Ak45Feedback, "/can/ak45/feedback", lambda m: self.feedback.append((time.monotonic(), m)),
             qos_profile_sensor_data)
         sub(DiagnosticArray, "/can/status", lambda m: self.status.append((time.monotonic(), m)), rel)
         sub(PressureRaw, "/can/pressure_raw", lambda m: self.pressure.append((time.monotonic(), m)), rel)
+        sub(CommandResult, "/can/command_result", self.results.append, rel)
+        self.ak45 = self.node.create_publisher(MotorCommand, "/can/ak45/command", rel)
         self.arm = self.node.create_client(Trigger, "/can/arm")
         self.ex = SingleThreadedExecutor()
         self.ex.add_node(self.node)
@@ -165,12 +175,12 @@ class Ros:
         rclpy.shutdown()
 
 
-class PressureFrames:
-    """Wall-clock kernel timestamps of every STM pressure frame (0x006) on the bus."""
+class BusFrames:
+    """Every data frame on the bus: (wall-clock kernel timestamp (SO_TIMESTAMP), arbitration id, extended, data)."""
 
     def __init__(self):
         self.bus = can.Bus(interface="socketcan", channel=IFACE)
-        self.stamps = []
+        self.frames = []
         self.running = True
         self.th = threading.Thread(target=self._run, daemon=True)
         self.th.start()
@@ -178,8 +188,14 @@ class PressureFrames:
     def _run(self):
         while self.running:
             m = self.bus.recv(0.1)
-            if m is not None and not m.is_extended_id and m.arbitration_id == 0x006:
-                self.stamps.append(m.timestamp)
+            if m is not None and not m.is_error_frame:
+                self.frames.append((m.timestamp, m.arbitration_id, m.is_extended_id, bytes(m.data)))
+
+    def stamps(self, arb_id, ext):
+        return [s for s, i, e, _ in self.frames if i == arb_id and e == ext]
+
+    def payloads(self, arb_id, ext, t0, t1):
+        return {d for s, i, e, d in self.frames if i == arb_id and e == ext and t0 <= s <= t1}
 
     def close(self):
         self.running = False
@@ -206,24 +222,43 @@ def blocks(status_msg):
     return {k: v for k, v in kv.items() if k.startswith("ak45_")}
 
 
-def test_ak45_guard_survives_dds_send_stalls(shim, tmp_path):
+def start_nodes(shim, tmp_path):
+    """sim_node, and can_node under the stall shim (off until the flag file exists): (sim, can_node, flag, log)."""
     flag, stall_log = tmp_path / "stall_on", tmp_path / "stalls.log"
-    ros = Ros()
     sim = start([SIM, "--ros-args", "-p", "seed:=1", "-p", f"can_interface:={IFACE}"], tmp_path / "sim.log")
     env = dict(os.environ, LD_PRELOAD=str(shim / "shim.so"), FASTRTPS_DEFAULT_PROFILES_FILE=str(shim / "udp.xml"),
                JAX_STALL_FLAG=str(flag), JAX_STALL_LOG=str(stall_log), JAX_STALL_S=str(STALL_S),
                JAX_STALL_PERIOD_S=str(PERIOD_S))
     cn = start([CAN_NODE, "--ros-args", "-p", f"can_interface:={IFACE}"], tmp_path / "can_node.log", env=env)
+    return sim, cn, flag, stall_log
+
+
+def arm(ros):
+    assert ros.wait(lambda: ros.feedback and all(a < 0.1 for a in ros.feedback[-1][1].age_s), 30.0), \
+        "no fresh /can/ak45/feedback (sim_node + can_node)"
+    assert ros.arm.wait_for_service(timeout_sec=10.0)
+    f = ros.arm.call_async(Trigger.Request())
+    assert ros.wait(f.done, 5.0) and f.result().success
+    assert ros.wait(lambda: ros.status and all(v == "None" for v in blocks(ros.status[-1][1]).values()), 3.0), \
+        "not commandable before the stalls"
+
+
+def check_stalls_happened(stall_log, ros, t0, t1):
+    """The shim fired often enough and really blocked can_node's DDS writes (feedback stopped >= 0.3 s)."""
+    stalls = stall_log.read_text().split() if stall_log.exists() else []
+    assert len(stalls) >= WINDOW_S / PERIOD_S - 1, f"fault injection stalled can_node's sends only {len(stalls)} times"
+    fb_t = [t for t, _ in ros.feedback if t0 <= t <= t1 + 0.5]
+    gap = max(b - a for a, b in zip(fb_t, fb_t[1:]))
+    assert gap >= STALL_S - 0.1, f"/can/ak45/feedback max gap {gap:.3f} s: the injected stall did not block DDS writes"
+
+
+def test_ak45_guard_survives_dds_send_stalls(shim, tmp_path):
+    ros = Ros()
+    sim, cn, flag, stall_log = start_nodes(shim, tmp_path)
     frames = None
     try:
-        assert ros.wait(lambda: ros.feedback and all(a < 0.1 for a in ros.feedback[-1][1].age_s), 30.0), \
-            "no fresh /can/ak45/feedback (sim_node + can_node)"
-        assert ros.arm.wait_for_service(timeout_sec=10.0)
-        f = ros.arm.call_async(Trigger.Request())
-        assert ros.wait(f.done, 5.0) and f.result().success
-        assert ros.wait(lambda: ros.status and all(v == "None" for v in blocks(ros.status[-1][1]).values()), 3.0), \
-            "not commandable before the stalls"
-        frames = PressureFrames()
+        arm(ros)
+        frames = BusFrames()
         time.sleep(0.3)
         t0, t0_wall = time.monotonic(), time.time()
         flag.touch()
@@ -238,11 +273,7 @@ def test_ak45_guard_survives_dds_send_stalls(shim, tmp_path):
         stop(sim)
         ros.close()
 
-    stalls = stall_log.read_text().split() if stall_log.exists() else []
-    assert len(stalls) >= WINDOW_S / PERIOD_S - 1, f"fault injection stalled can_node's sends only {len(stalls)} times"
-    fb_t = [t for t, _ in ros.feedback if t0 <= t <= t1 + 0.5]
-    gap = max(b - a for a, b in zip(fb_t, fb_t[1:]))
-    assert gap >= STALL_S - 0.1, f"/can/ak45/feedback max gap {gap:.3f} s: the injected stall did not block DDS writes"
+    check_stalls_happened(stall_log, ros, t0, t1)
 
     bad = [(round(t - t0, 2), k, v) for t, m in ros.status if t >= t0 for k, v in blocks(m).items() if v in BAD]
     assert not bad, f"can_node's guard saw a feedback gap while only DDS stalled: {bad[:6]}"
@@ -251,7 +282,67 @@ def test_ak45_guard_survives_dds_send_stalls(shim, tmp_path):
     assert sum(1 for t, _ in ros.status if t >= t0) >= 8
 
     stamps = [m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 for _, m in ros.pressure]
-    inner = [s for s in frames.stamps if t0_wall + 0.3 <= s <= t1_wall - 0.3]
+    inner = [s for s in frames.stamps(0x006, False) if t0_wall + 0.3 <= s <= t1_wall - 0.3]
     assert len(inner) >= 10 * (WINDOW_S - 0.6) - 2, len(inner)
     missing = [round(s - t0_wall, 2) for s in inner if not any(abs(s - p) < 0.02 for p in stamps)]
     assert not missing, f"STM pressure frames never published on /can/pressure_raw: {missing}"
+
+
+def test_ak45_hold_resend_survives_dds_send_stalls(shim, tmp_path, record_property):
+    """One AK45 command, then silence (robot_service holding a pose): the 10 Hz resend goes on through DDS stalls."""
+    ros = Ros()
+    sim, cn, flag, stall_log = start_nodes(shim, tmp_path)
+    frames = None
+    try:
+        arm(ros)
+        fb = ros.feedback[-1][1]
+        hold = [fb.position_deg[list(fb.id).index(i)] for i in AK45_IDS]
+        assert ros.wait(lambda: ros.ak45.get_subscription_count() > 0, 5.0), "can_node not subscribed"
+        cmd = MotorCommand()
+        cmd.header.stamp = ros.node.get_clock().now().to_msg()
+        cmd.id = list(AK45_IDS)
+        cmd.angle_deg = [float(d) for d in hold]
+        ros.ak45.publish(cmd)
+        mine = lambda: [r for r in ros.results if r.header.stamp == cmd.header.stamp]  # noqa: E731
+        assert ros.wait(mine, 5.0), "no /can/command_result for the hold command"
+        r = mine()[0]
+        assert r.accepted and sorted(r.sent_id) == list(AK45_IDS), (r.accepted, list(r.sent_id), r.reason)
+
+        frames = BusFrames()
+        time.sleep(0.3)
+        t0, t0_wall = time.monotonic(), time.time()
+        flag.touch()
+        time.sleep(WINDOW_S)
+        flag.unlink()
+        t1, t1_wall = time.monotonic(), time.time()
+        time.sleep(0.5)
+    finally:
+        if frames is not None:
+            frames.close()
+        stop(cn)
+        stop(sim)
+        ros.close()
+
+    check_stalls_happened(stall_log, ros, t0, t1)
+    # The guard allowed the resend all along, so a missing frame can only be the resend itself.
+    bad = [(round(t - t0, 2), k, v) for t, m in ros.status if t0 <= t <= t1 for k, v in blocks(m).items()
+           if k.endswith("_hold") and v != "None"]
+    assert not bad, f"hold check blocked the resend: {bad[:6]}"
+
+    target = {i: struct.pack(">i", round(d * 10000)) for i, d in zip(AK45_IDS, hold)}
+    wrong = {i: frames.payloads(0x400 | i, True, t0_wall, t1_wall) - {target[i]} for i in AK45_IDS}
+    wrong = {i: p for i, p in wrong.items() if p}
+    assert not wrong, f"resent AK45 frames do not carry the held target: {wrong}"
+
+    report = {}
+    for i in AK45_IDS:
+        s = [x for x in frames.stamps(0x400 | i, True) if t0_wall <= x <= t1_wall]
+        gaps = [b - a for a, b in zip([t0_wall] + s, s + [t1_wall])]
+        report[i] = (len(s), max(gaps))
+    record_property("resend_frames_and_max_gap_s", {i: (n, round(g, 3)) for i, (n, g) in report.items()})
+    print("AK45 resend (frames, max gap s) per id:", {i: (n, round(g, 3)) for i, (n, g) in report.items()})
+    slow = {i: round(g, 3) for i, (n, g) in report.items() if g >= MAX_RESEND_GAP_S}
+    assert not slow, f"AK45 hold resend paused during DDS stalls: max gap (s) per id {slow}"
+    expected = RESEND_HZ * WINDOW_S
+    off = {i: n for i, (n, g) in report.items() if abs(n - expected) > 2}
+    assert not off, f"AK45 resend not {RESEND_HZ:.0f} Hz over {WINDOW_S} s (expected {expected:.0f} +- 2): {off}"

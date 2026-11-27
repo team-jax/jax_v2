@@ -8,6 +8,8 @@
 // - Threads: the receive thread only parses frames and updates state; it never touches DDS. A DDS write can block
 //   for hundreds of ms (docs/ARCHITECTURE.md §7.1), and AK45 feedback processed that late latches NeedsRearm.
 //   STM pressure frames are stamped at reception and handed to a publisher thread (HandoffQueue).
+// - The AK45 hold resend has a thread of its own (PeriodicThread) for the same reason: the executor thread writes DDS,
+//   and the motor lets go when the resend stops. It touches only Ak45Guard and the CAN socket, never rclcpp or DDS.
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -19,6 +21,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -29,6 +32,7 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "jax_can/ak45_guard.hpp"
 #include "jax_can/handoff_queue.hpp"
+#include "jax_can/periodic_thread.hpp"
 #include "jax_can/protocol.hpp"
 #include "jax_can/socket_can.hpp"
 #include "jax_interfaces/msg/ak45_feedback.hpp"
@@ -106,16 +110,17 @@ class CanNode : public rclcpp::Node {
       res->message = "estop: holding last targets";
     });
 
-    resend_timer_ = create_wall_timer(period(resend_hz), [this] { resend(); });
     feedback_timer_ = create_wall_timer(period(feedback_hz), [this] { publish_feedback(); });
     status_timer_ = create_wall_timer(period(status_hz), [this] { publish_status(); });
 
     pressure_thread_ = std::thread([this] { pressure_publish_loop(); });
     rx_thread_ = std::thread([this] { rx_loop(); });
+    resend_thread_ = std::make_unique<PeriodicThread>(period(resend_hz), [this] { resend(); });
     RCLCPP_INFO(get_logger(), "can_node on %s: not armed (no motion until /can/arm)", iface_.c_str());
   }
 
   ~CanNode() override {
+    if (resend_thread_) resend_thread_->stop();  // before can_ goes; the resend stops with the node, as the timer did
     running_ = false;
     if (rx_thread_.joinable()) rx_thread_.join();  // receive() polls with 100 ms timeout
     pressure_q_.close();
@@ -164,20 +169,23 @@ class CanNode : public rclcpp::Node {
     const std::string bad = validate(m, ak45_position_frame, &frames);
     if (!bad.empty()) return publish_result(m, "ak45", false, {}, bad);
 
-    const auto now = Clock::now();
     std::vector<uint8_t> sent;
     std::string reason;
-    for (size_t i = 0; i < m.id.size(); ++i) {
-      const Block b = guard_.check(m.id[i], now);
-      if (b != Block::None) {
-        reason += "id " + std::to_string(m.id[i]) + ": " + to_string(b) + "; ";
-        continue;
-      }
-      guard_.set_target(m.id[i], m.angle_deg[i]);
-      if (can_->send(frames[i])) {
-        sent.push_back(m.id[i]);
-      } else {
-        reason += "id " + std::to_string(m.id[i]) + ": tx dropped (resend will retry); ";
+    {
+      std::lock_guard<std::mutex> tx(ak45_tx_mu_);
+      const auto now = Clock::now();
+      for (size_t i = 0; i < m.id.size(); ++i) {
+        const Block b = guard_.check(m.id[i], now);
+        if (b != Block::None) {
+          reason += "id " + std::to_string(m.id[i]) + ": " + to_string(b) + "; ";
+          continue;
+        }
+        guard_.set_target(m.id[i], m.angle_deg[i]);
+        if (can_->send(frames[i])) {
+          sent.push_back(m.id[i]);
+        } else {
+          reason += "id " + std::to_string(m.id[i]) + ": tx dropped (resend will retry); ";
+        }
       }
     }
     publish_result(m, "ak45", true, std::move(sent), reason);
@@ -202,7 +210,10 @@ class CanNode : public rclcpp::Node {
     publish_result(m, "servo", true, std::move(sent), reason);
   }
 
+  // Resend thread. Under ak45_tx_mu_ so it cannot read a target, lose the CPU to a new command that stores and sends
+  // a newer one, and then put the older target on the bus after it.
   void resend() {
+    std::lock_guard<std::mutex> tx(ak45_tx_mu_);
     const auto now = Clock::now();
     for (uint8_t id : kAk45Ids) {
       const auto t = guard_.target(id);
@@ -315,6 +326,10 @@ class CanNode : public rclcpp::Node {
   HandoffQueue<PressureRaw> pressure_q_{kPressureQueue};
   std::thread pressure_thread_;
   std::thread rx_thread_;
+  // Held while an AK45 target is stored and sent (command) or read and resent (resend thread). Only guard calls and
+  // non-blocking CAN writes run under it, never DDS.
+  std::mutex ak45_tx_mu_;
+  std::unique_ptr<PeriodicThread> resend_thread_;
 
   rclcpp::Publisher<CommandResult>::SharedPtr result_pub_;
   rclcpp::Publisher<FeedbackMsg>::SharedPtr feedback_pub_;
@@ -322,7 +337,7 @@ class CanNode : public rclcpp::Node {
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr status_pub_;
   rclcpp::Subscription<MotorCommand>::SharedPtr ak45_sub_, servo_sub_;
   rclcpp::Service<Trigger>::SharedPtr arm_srv_, estop_srv_;
-  rclcpp::TimerBase::SharedPtr resend_timer_, feedback_timer_, status_timer_;
+  rclcpp::TimerBase::SharedPtr feedback_timer_, status_timer_;
 };
 
 }  // namespace jax_can
