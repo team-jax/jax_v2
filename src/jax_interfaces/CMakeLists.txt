@@ -12,6 +12,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/PressureRaw.msg"
   "msg/Pressure.msg"
   "srv/SetPreset.srv"
+  "srv/Init.srv"
   "srv/SimReset.srv"
   "srv/SimFault.srv"
   DEPENDENCIES std_msgs

@@ -79,7 +79,8 @@ def test_render_rate(setup):
     t = time.monotonic()
     for _ in range(30):
         cam.render()
-    assert time.monotonic() - t < 1.0
+    # loose bound: llvmpipe shares the CPU with whatever else runs (e.g. a live sim with viewer)
+    assert time.monotonic() - t < 3.0
 
 
 def test_first_render_uses_camera_pose():

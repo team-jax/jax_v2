@@ -1,0 +1,242 @@
+"""init_service: /init (docs/ARCHITECTURE.md §5.4, plan 3).
+
+Order: CAN status -> AK45 feedback window (healthy, still) -> table height (camera depth + TF) ->
+presets (kept if the motor did not reboot, else measured) -> set_preset x3 -> /can/arm ->
+AK45 hold at the current pose -> servos to the start pose (0 rad).
+Nothing changes if a check before arming fails; a failure after arming triggers /can/estop.
+"""
+import math
+import threading
+import time
+from collections import deque
+
+import numpy as np
+import rclpy
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image, JointState
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformListener
+
+from jax_common.joints import JointTable, ak45_joint_deg, default_table_path
+from jax_interfaces.msg import Ak45Feedback, CommandResult
+from jax_interfaces.srv import Init, SetPreset
+from jax_robot.init_logic import Sample, analyze_window, effective_blocks, plan_presets, table_d_from_depth
+
+TABLE_D_SPEC_M = 0.4725
+TABLE_D_TOL_M = 0.010
+WINDOW_S = 1.0
+SERVICE_TIMEOUT_S = 5.0
+RESULT_TIMEOUT_S = 2.0
+DEPTH_TIMEOUT_S = 2.0
+DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
+INFO_TOPIC = "/camera/camera/color/camera_info"
+OPTICAL_FRAME = "camera_color_optical_frame"
+
+
+class InitError(Exception):
+    pass
+
+
+def _level(x):
+    """diagnostic_msgs level is a byte field: bytes in rclpy messages, an int constant in some versions."""
+    return x[0] if isinstance(x, (bytes, bytearray)) else int(x)
+
+
+class InitService(Node):
+    def __init__(self):
+        super().__init__("init_service")
+        path = self.declare_parameter("joints_file", "").value or default_table_path()
+        self.table = JointTable.load(path)
+        self.ak45 = [self.table.by_motor("ak45", i) for i in (1, 2, 3, 4)]
+        self.fingers = [self.table.by_motor("servo", i).joint for i in range(0, 6)]
+        self.servos = [self.table.by_motor("servo", i).joint for i in range(6, 10)]
+        self.presets = None                      # motor id -> deg, the presets this service set last
+        self.busy = threading.Lock()             # one /init at a time
+        self.cb = ReentrantCallbackGroup()
+        rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        self.status = None
+        self.samples = deque(maxlen=500)
+        self.depth = None
+        self.K = None
+        self.results = {d: deque(maxlen=200) for d in ("ak45", "finger", "servo")}
+        sub = self.create_subscription
+        sub(DiagnosticArray, "/can/status", self._on_status, rel, callback_group=self.cb)
+        sub(Ak45Feedback, "/can/ak45/feedback", self._on_feedback, qos_profile_sensor_data, callback_group=self.cb)
+        sub(Image, DEPTH_TOPIC, lambda m: setattr(self, "depth", m), qos_profile_sensor_data, callback_group=self.cb)
+        sub(CameraInfo, INFO_TOPIC, lambda m: setattr(self, "K", np.array(m.k).reshape(3, 3)), qos_profile_sensor_data,
+            callback_group=self.cb)
+        for d in self.results:      # rclpy inspects the callback signature: no bare builtin methods
+            sub(CommandResult, f"/{d}/command_result", lambda m, q=self.results[d]: q.append(m), rel,
+                callback_group=self.cb)
+        self.pubs = {d: self.create_publisher(JointState, f"/{d}/command", rel) for d in ("ak45", "finger", "servo")}
+        self.cli = {
+            "ak45": self.create_client(SetPreset, "/ak45/set_preset", callback_group=self.cb),
+            "finger": self.create_client(SetPreset, "/finger/set_preset", callback_group=self.cb),
+            "servo": self.create_client(SetPreset, "/servo/set_preset", callback_group=self.cb),
+            "arm": self.create_client(Trigger, "/can/arm", callback_group=self.cb),
+            "estop": self.create_client(Trigger, "/can/estop", callback_group=self.cb),
+        }
+        self.tf = Buffer()
+        self.tf_listener = TransformListener(self.tf, self, spin_thread=False)
+        self.create_service(Init, "/init", self._on_init, callback_group=self.cb)
+        self.get_logger().info("init_service ready: call /init with the arm hanging still")
+
+    # ------------------------------------------------------------- inputs
+    def _on_status(self, msg):
+        if msg.status:
+            self.status = msg.status[0]
+
+    def _on_feedback(self, fb):
+        self.samples.append((time.monotonic(), Sample(list(fb.position_deg), list(fb.speed_erpm), list(fb.age_s),
+                                                      list(fb.error), list(fb.temperature_c))))
+
+    # ------------------------------------------------------------- helpers
+    @staticmethod
+    def _wait(cond, timeout, what):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return
+            time.sleep(0.01)
+        raise InitError(f"timeout: {what}")
+
+    def _call(self, name, req):
+        c = self.cli[name]
+        if not c.wait_for_service(timeout_sec=SERVICE_TIMEOUT_S):
+            raise InitError(f"service for {name} not available")
+        f = c.call_async(req)
+        self._wait(f.done, SERVICE_TIMEOUT_S, f"{name} service reply")
+        r = f.result()
+        if not r.success:
+            raise InitError(f"{name}: {r.message}")
+        return r
+
+    def _command(self, dev, names, rad, expect_ids):
+        pub = self.pubs[dev]
+        self._wait(lambda: pub.get_subscription_count() > 0, SERVICE_TIMEOUT_S, f"{dev}_node subscriber")
+        m = JointState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.name, m.position = list(names), [float(v) for v in rad]
+        pub.publish(m)
+        key = (m.header.stamp.sec, m.header.stamp.nanosec)
+        found = []
+
+        def got():
+            found[:] = [r for r in list(self.results[dev]) if (r.header.stamp.sec, r.header.stamp.nanosec) == key]
+            return bool(found)
+        self._wait(got, RESULT_TIMEOUT_S, f"/{dev}/command_result")
+        r = found[0]
+        if not r.accepted or sorted(r.sent_id) != sorted(expect_ids):
+            raise InitError(f"{dev} command not sent: accepted={r.accepted} sent={list(r.sent_id)} {r.reason}")
+
+    def _blocks(self):
+        return effective_blocks({v.key: v.value for v in self.status.values})
+
+    def _table_d(self):
+        self._wait(lambda: self.depth is not None and self.K is not None, DEPTH_TIMEOUT_S, "camera depth image")
+        try:
+            t = self.tf.lookup_transform("base_link", OPTICAL_FRAME, Time(), timeout=rclpy.duration.Duration(seconds=2.0))
+        except Exception as e:
+            raise InitError(f"no TF base_link -> {OPTICAL_FRAME}: {e}")
+        q, p = t.transform.rotation, t.transform.translation
+        x, y, z, w = q.x, q.y, q.z, q.w
+        T = np.eye(4)
+        T[:3, :3] = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+        T[:3, 3] = [p.x, p.y, p.z]
+        img = self.depth
+        depth = np.frombuffer(bytes(img.data), dtype=np.uint16).reshape(img.height, img.width)
+        d, why = table_d_from_depth(depth, self.K, T)
+        if d is None:
+            raise InitError(why)
+        if abs(d - TABLE_D_SPEC_M) > TABLE_D_TOL_M:
+            raise InitError(f"table height: shoulder axis -> table {d * 100:.1f} cm, expected "
+                            f"{TABLE_D_SPEC_M * 100:.2f} +- {TABLE_D_TOL_M * 100:.0f} cm (model training range)")
+        return d
+
+    # ------------------------------------------------------------- /init
+    def _on_init(self, req, res):
+        res.table_d_m = math.nan
+        if not self.busy.acquire(blocking=False):
+            res.success, res.message = False, "init already running"
+            return res
+        try:
+            return self._run_init(req, res)
+        finally:
+            self.busy.release()
+
+    def _run_init(self, req, res):
+        armed = False
+        try:
+            # 1. CAN bus
+            self._wait(lambda: self.status is not None, SERVICE_TIMEOUT_S, "/can/status (is can_node running?)")
+            if _level(self.status.level) >= _level(DiagnosticStatus.ERROR):
+                raise InitError(f"CAN bus: {self.status.message}")
+            # 2-3. feedback window
+            start = time.monotonic()
+            time.sleep(WINDOW_S)
+            window = [s for (t, s) in list(self.samples) if t >= start]
+            measured, why = analyze_window(window)
+            if measured is None:                 # also for a re-init that keeps every preset (final review #2)
+                raise InitError(why)
+            # 4. table height
+            if not req.skip_table_check:
+                res.table_d_m = self._table_d()
+            # 5. presets
+            presets, new, why2 = plan_presets(self._blocks(), self.presets, measured)
+            if presets is None:
+                raise InitError(why2)
+            # 6-7. presets, arm
+            self._call("ak45", SetPreset.Request(preset_deg=presets))
+            self._call("finger", SetPreset.Request(preset_deg=[]))
+            self._call("servo", SetPreset.Request(preset_deg=[]))
+            self._call("arm", Trigger.Request())
+            armed = True
+            # 8. AK45 hold where the arm is now
+            self._wait(lambda: len(self.samples) > 0, 1.0, "AK45 feedback")
+            pos = self.samples[-1][1].position_deg
+            q = [math.radians(ak45_joint_deg(j, pos[k], presets[k])) for k, j in enumerate(self.ak45)]
+            self._command("ak45", [j.joint for j in self.ak45], q, [1, 2, 3, 4])
+            # 9. servo start pose (jumps: someone must be watching)
+            self._command("finger", self.fingers, [0.0] * len(self.fingers), [0, 1, 2, 3, 4, 5])
+            self._command("servo", self.servos, [0.0] * len(self.servos), [6, 7, 8, 9])
+            self.presets = {i: p for i, p in zip((1, 2, 3, 4), presets)}
+            res.success = True
+            res.ak45_preset_deg = list(presets)
+            res.message = (f"ready: presets {[round(p, 2) for p in presets]} deg "
+                           f"(measured motors {new or 'none'}), table "
+                           + ("skipped" if req.skip_table_check else f"{res.table_d_m * 100:.1f} cm"))
+            self.get_logger().info(res.message)
+        except Exception as e:                   # InitError, or a bug: never let it escape the service callback
+            res.success = False
+            res.message = str(e) if isinstance(e, InitError) else f"internal error: {e!r}"
+            self.get_logger().error(f"/init failed: {res.message}")
+            if armed:
+                try:
+                    self._call("estop", Trigger.Request())
+                except Exception as e2:
+                    self.get_logger().error(f"estop after failed init also failed: {e2!r}")
+        return res
+
+
+def main():
+    rclpy.init()
+    node = None
+    try:
+        node = InitService()
+        ex = MultiThreadedExecutor(num_threads=4)
+        ex.add_node(node)
+        ex.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

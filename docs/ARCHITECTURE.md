@@ -226,6 +226,13 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ### 5.4 `init_service` [요구]
 
+> 구현: 계획 3(`src/jax_robot/init_service.py`), 시뮬레이터 위 통합 시험 완료(2026-11-27). **실물 미시험.**
+> - **다시 init하면:** 모터마다 can_node 상태(`/can/status`의 `ak45_<id>`, 비상정지 중이면 `ak45_<id>_hold`)를 본다. `None`(arm 뒤 피드백이 끊긴 적 없음)이면 이전 프리셋을 그대로 쓰고, `NotArmed`/`NeedsRearm`(처음이거나 재부팅됨, 비상정지 중 재부팅 포함)이면 그 모터만 새로 잰다. `NoFeedback`/`MotorError`/`OverTemp`면 거부. 팔이 늘어진 자세가 아닐 때 다시 재면 0°가 틀어지기 때문이다.
+> - `None`인데 init_service가 그 프리셋을 모르면(init_service만 다시 켜짐) 거부한다: 지금 자세가 로봇 0°라는 보장이 없다. 비상정지 후 모터 전원을 껐다 켜거나 can_node를 다시 켠다.
+> - 다시 init해도 정지 창(3단계)은 반드시 통과해야 한다. `/init`은 한 번에 하나만 돌고, 도는 중에 온 호출은 "init already running"으로 거부한다.
+> - 정지 창 1.0 s: 위치 범위 < 0.2°, |ERPM| < 100. 책상 높이: 뎁스 점을 `base_link`로 옮겨 가장 넓은 수평면의 z(5 mm 히스토그램 최빈값 중앙값) → 어깨축(1.2125)까지 거리, 47.25 ± 1.0 cm 밖이면 거부. `skip_table_check`로 건너뛸 수 있다.
+> - 8단계(vision_node 확인)는 계획 6에서 붙인다.
+
 서비스 `/init` (`jax_interfaces/srv/Init`, 응답: 성공 여부, 모터별 프리셋, 실패 이유).
 
 1. `can_node`가 살아 있고 버스 상태가 정상인지 확인한다.

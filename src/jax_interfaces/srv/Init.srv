@@ -1,0 +1,7 @@
+# init_service (docs/ARCHITECTURE.md §5.4): checks, presets, arm, hold, servo start pose.
+bool skip_table_check      # true: do not measure the table height with the camera
+---
+bool success
+string message
+float64[] ak45_preset_deg  # presets in use for AK45 1-4 (deg)
+float64 table_d_m          # shoulder pitch axis -> table top, measured (m); NaN if skipped

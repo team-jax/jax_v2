@@ -9,6 +9,7 @@
   <exec_depend>jax_can</exec_depend>
   <exec_depend>jax_description</exec_depend>
   <exec_depend>jax_devices</exec_depend>
+  <exec_depend>jax_robot</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <test_depend>python3-pytest</test_depend>

@@ -1,6 +1,6 @@
 """Stack against the simulator: can_node on vcan0 + robot model (TF).
 Start the simulator separately: docker compose -f docker/compose.yaml up sim
-Later plans add init_service, robot_service and vision_node here."""
+Later plans add robot_service and vision_node here."""
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -22,4 +22,5 @@ def generate_launch_description():
         Node(package="jax_devices", executable="ak45_node", output="screen"),
         Node(package="jax_devices", executable="finger_node", output="screen"),
         Node(package="jax_devices", executable="servo_node", output="screen"),
+        Node(package="jax_robot", executable="init_service", output="screen"),
     ])

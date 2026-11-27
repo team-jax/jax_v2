@@ -67,7 +67,17 @@ class DeviceNode(Node):
             self.get_logger().error(f"command handling failed: {e!r}")
             self._result(msg.header, False, [], f"internal error: {e!r}")
 
+    def _can_node_connected(self) -> bool:
+        """DDS discovery with can_node is separate from the caller's: a command published before our
+        /can/{kind}/command writer has matched can_node's reader is silently lost. Checked first, so
+        an empty command is a side-effect-free connection probe."""
+        return self.pub_can.get_subscription_count() > 0 and self.count_publishers("/can/command_result") > 0
+
     def _handle_command(self, msg: JointState):
+        if not self._can_node_connected():
+            self.get_logger().warn("command rejected: can_node not connected", throttle_duration_sec=2.0)
+            self._result(msg.header, False, [], "can_node not connected (not running, or still being discovered)")
+            return
         try:
             ids, motor = self.core.to_motor(msg.name, msg.position)
         except CommandError as e:

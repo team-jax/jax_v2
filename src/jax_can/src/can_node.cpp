@@ -261,6 +261,9 @@ class CanNode : public rclcpp::Node {
       const Block b = guard_.check(id, t);
       blocked |= b != Block::None;
       kv("ak45_" + std::to_string(id), to_string(b));
+      // Hold state ignores the e-stop: init_service needs to know whether a motor rebooted (NeedsRearm)
+      // while e-stopped, which check() hides behind EStop.
+      kv("ak45_" + std::to_string(id) + "_hold", to_string(guard_.check_hold(id, t)));
     }
     if (c.state == BusState::BusOff || c.state == BusState::Passive || c.state == BusState::Down) {
       s.level = DiagnosticStatus::ERROR;

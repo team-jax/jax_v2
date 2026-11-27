@@ -67,7 +67,9 @@ class Ros:
         pub = self.pubs[dev]
         assert self.wait(lambda: pub.get_subscription_count() > 0, 5.0)
         topic = f"/{dev}/command_result"
-        for _ in range(3):
+        end = time.monotonic() + 10.0
+        tries = 0
+        while tries < 3:
             m = JointState()
             m.header.stamp = self.node.get_clock().now().to_msg()
             m.name, m.position = list(names), [math.radians(d) for d in degs]
@@ -76,7 +78,11 @@ class Ros:
             found = []
             if self.wait(lambda: bool(found.extend(r for r in list(self.msgs[topic])
                                                    if (r.header.stamp.sec, r.header.stamp.nanosec) == key) or found), 1.0):
+                if "not connected" in found[0].reason and time.monotonic() < end:
+                    time.sleep(0.1)                              # device node still discovering can_node
+                    continue
                 return found[0]
+            tries += 1
         raise AssertionError(f"no {topic} for {names}")
 
     def offsets(self):
@@ -204,6 +210,23 @@ def _alive(procs):
     return all(p.poll() is None for p in procs)
 
 
+def _probe(ros, dev, timeout=1.0):
+    """Publish an empty command (never reaches can_node) and return its /{dev}/command_result reason."""
+    ros.msgs[f"/{dev}/command_result"].clear()
+    _publish(ros, dev, [], [], ros.node.get_clock().now().to_msg())
+    assert ros.wait(lambda: len(ros.msgs[f"/{dev}/command_result"]) >= 1, timeout), dev
+    return ros.msgs[f"/{dev}/command_result"][0].reason
+
+
+def wait_connected(ros, dev, timeout=10.0):
+    """Wait until the device node sees can_node (DDS discovery between them is separate from ours)."""
+    end = time.monotonic() + timeout
+    while "not connected" in _probe(ros, dev):
+        assert time.monotonic() < end, f"{dev}_node never connected to can_node"
+        time.sleep(0.1)
+    ros.msgs[f"/{dev}/command_result"].clear()
+
+
 def _setup_all(ros):
     assert ros.call(SetPreset, "/ak45/set_preset", SetPreset.Request(preset_deg=ros.offsets())).success
     assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[])).success
@@ -211,6 +234,22 @@ def _setup_all(ros):
     arm(ros)
     for d in ("ak45", "finger", "servo"):
         assert ros.wait(lambda: ros.pubs[d].get_subscription_count() > 0, 5.0)
+        wait_connected(ros, d)
+
+
+def test_command_without_can_node_rejected_at_once(stack, ros):
+    """Regression: a command published before the device node had matched can_node was lost and only
+    timed out 0.5 s later. Now it is rejected at once, before anything is sent."""
+    assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[])).success
+    stop(stack[1])                                                   # can_node gone
+    assert ros.wait(lambda: "not connected" in _probe(ros, "servo"), 5.0)
+    ros.msgs["/servo/command_result"].clear()
+    t0 = time.monotonic()
+    _publish(ros, "servo", ["under_arm_to_wrist_pitch"], [10.0], ros.node.get_clock().now().to_msg())
+    assert ros.wait(lambda: len(ros.msgs["/servo/command_result"]) >= 1, 2.0)
+    r = ros.msgs["/servo/command_result"][0]
+    assert r.accepted is False and list(r.sent_id) == [] and "can_node not connected" in r.reason, r.reason
+    assert time.monotonic() - t0 < 0.3
 
 
 def test_zero_stamp_commands_each_get_own_result(stack, ros):
@@ -221,7 +260,7 @@ def test_zero_stamp_commands_each_get_own_result(stack, ros):
     assert ros.wait(lambda: len(ros.msgs["/servo/command_result"]) >= 2, 2.0)
     time.sleep(0.3)
     sent = sorted(list(r.sent_id) for r in ros.msgs["/servo/command_result"])
-    assert sent == [[8], [9]], sent
+    assert sent == [[8], [9]], [(list(r.sent_id), r.reason) for r in ros.msgs["/servo/command_result"]]
     assert _alive(stack)
 
 
@@ -236,9 +275,10 @@ def test_same_stamp_across_devices(stack, ros):
     for k in ("/servo/command_result", "/finger/command_result", "/ak45/command_result"):
         assert ros.wait(lambda: len(ros.msgs[k]) >= 1, 2.0), k
     time.sleep(0.3)
-    assert [list(r.sent_id) for r in ros.msgs["/servo/command_result"]] == [[9]]
-    assert [list(r.sent_id) for r in ros.msgs["/finger/command_result"]] == [[0]]
-    assert [list(r.sent_id) for r in ros.msgs["/ak45/command_result"]] == [[4]]
+    for k, want in (("/servo/command_result", [[9]]), ("/finger/command_result", [[0]]),
+                    ("/ak45/command_result", [[4]])):
+        got = [list(r.sent_id) for r in ros.msgs[k]]
+        assert got == want, (k, [(list(r.sent_id), r.reason) for r in ros.msgs[k]])
     assert _alive(stack)
 
 

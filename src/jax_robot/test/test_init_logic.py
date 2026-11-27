@@ -1,0 +1,107 @@
+import math
+import os
+
+import numpy as np
+import pytest
+
+from jax_robot.init_logic import Sample, analyze_window, effective_blocks, plan_presets, table_d_from_depth
+
+
+def window(n=50, pos=(10.0, -20.0, 30.0, -40.0), drift=None, age=0.02, err=0, temp=30, erpm=0.0, rng=None):
+    rng = rng or np.random.default_rng(0)
+    out = []
+    for k in range(n):
+        p = [v + rng.uniform(-0.05, 0.05) for v in pos]
+        if drift:
+            m, total = drift
+            p[m - 1] += total * k / (n - 1)
+        out.append(Sample(position_deg=p, speed_erpm=[erpm] * 4, age_s=[age] * 4, error=[err] * 4,
+                          temperature_c=[temp] * 4))
+    return out
+
+
+def test_window_ok_averages():
+    preset, why = analyze_window(window())
+    assert why == "" and np.allclose(preset, [10.0, -20.0, 30.0, -40.0], atol=0.02)
+
+
+def test_window_moving_rejected():
+    assert analyze_window(window(drift=(3, 0.3))) == (None, "motor 3: moving")
+    assert analyze_window(window(erpm=150.0))[1] == "motor 1: moving"
+
+
+def test_window_errors():
+    assert analyze_window(window(n=10))[1].startswith("too few")
+    w = window()
+    w[-1].age_s[1] = 0.5
+    assert analyze_window(w)[1] == "motor 2: no feedback"
+    w = window()
+    w[5].error[0] = 7
+    assert analyze_window(w)[1] == "motor 1: error 7"
+    w = window()
+    w[5].temperature_c[3] = 60
+    assert analyze_window(w)[1] == "motor 4: temperature 60"
+
+
+def test_plan_presets():
+    m, o = [1.0, 2.0, 3.0, 4.0], {1: 11.0, 2: 12.0, 3: 13.0, 4: 14.0}
+    assert plan_presets({i: "NotArmed" for i in range(1, 5)}, None, m) == (m, [1, 2, 3, 4], "")
+    assert plan_presets({i: "None" for i in range(1, 5)}, o, None) == ([11.0, 12.0, 13.0, 14.0], [], "")
+    assert plan_presets({1: "None", 2: "NeedsRearm", 3: "None", 4: "None"}, o, m) == ([11.0, 2.0, 13.0, 14.0], [2], "")
+    for bad in ("MotorError", "NoFeedback", "OverTemp"):
+        assert plan_presets({1: "None", 2: bad, 3: "None", 4: "None"}, o, m) == (None, [], f"motor 2: {bad}")
+    assert plan_presets({1: "None", 2: "NeedsRearm", 3: "None", 4: "None"}, o, None) == (
+        None, [], "motor 2 needs a new preset but the arm is not still")
+
+
+def _sim_depth():
+    from ament_index_python.packages import get_package_share_directory as g
+    from jax_common.joints import JointTable, default_table_path
+    from jax_sim.camera import SimCamera, optical_pose_world
+    from jax_sim.world import BASE_POS, BASE_QUAT, World
+    import mujoco
+    share = g("jax_description")
+    w = World.build(os.path.join(share, "robot_v3"), JointTable.load(default_table_path()))
+    pos_w, R_w = optical_pose_world(os.path.join(share, "urdf", "jax.urdf.xacro"))
+    cam = SimCamera(w, pos_w, R_w)
+    _, depth = cam.render()
+    Rb = np.zeros(9)
+    mujoco.mju_quat2Mat(Rb, np.array(BASE_QUAT))
+    Rb = Rb.reshape(3, 3)
+    T = np.eye(4)                                   # base_link -> optical (from the world poses)
+    T[:3, :3] = Rb.T @ R_w
+    T[:3, 3] = Rb.T @ (pos_w - np.array(BASE_POS))
+    return depth, T
+
+
+K = np.array([[615.0, 0, 424.0], [0, 615.0, 240.0], [0, 0, 1]])
+
+
+def test_table_d_from_sim_depth():
+    depth, T = _sim_depth()
+    d, why = table_d_from_depth(depth, K, T)
+    assert why == "" and abs(d - 0.4725) < 0.005, (d, why)
+
+
+def test_table_not_seen():
+    d, why = table_d_from_depth(np.zeros((480, 848), np.uint16), K, np.eye(4))
+    assert d is None and why.startswith("table not seen")
+
+
+# ---------------------------------------------------------------- final-review fixes
+def test_estop_uses_hold_state():
+    """Final review #1: can_node reports EStop before NeedsRearm; a motor rebooted during an e-stop must
+    be measured again, so init reads the hold state (ak45_<id>_hold) when the motor is e-stopped."""
+    kv = {"ak45_1": "EStop", "ak45_1_hold": "NeedsRearm", "ak45_2": "EStop", "ak45_2_hold": "None",
+          "ak45_3": "None", "ak45_4": "NotArmed"}
+    assert effective_blocks(kv) == {1: "NeedsRearm", 2: "None", 3: "None", 4: "NotArmed"}
+    assert effective_blocks({"ak45_1": "EStop"})[1] not in ("None", "EStop", "NotArmed", "NeedsRearm")
+
+
+def test_armed_motor_with_unknown_preset_rejected():
+    """Final review #4: init_service restarted while can_node still holds the arm: the current pose is not
+    robot 0, so measuring it would give a wrong preset."""
+    p, new, why = plan_presets({1: "None", 2: "None", 3: "None", 4: "None"}, None, [1.0, 2.0, 3.0, 4.0])
+    assert p is None and "does not know" in why, why
+    p, new, why = plan_presets({1: "None", 2: "NotArmed", 3: "None", 4: "None"}, {1: 0.0, 3: 0.0, 4: 0.0}, [1.0, 2, 3, 4])
+    assert p == [0.0, 2, 0.0, 0.0] and new == [2], (p, new, why)
