@@ -1,0 +1,252 @@
+"""ak45/finger/servo nodes against the simulator (sim_node) and can_node on vcan0. Plan 2 Task 2."""
+import math
+import os
+import signal
+import subprocess
+import threading
+import time
+
+import can
+import pytest
+import rclpy
+from ament_index_python.packages import get_package_prefix
+from diagnostic_msgs.msg import DiagnosticArray
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState
+from std_srvs.srv import Trigger
+
+from jax_interfaces.msg import CommandResult, Pressure
+from jax_interfaces.srv import SetPreset
+
+IFACE = "vcan0"
+ELBOW = "upper_arm_to_under_arm"
+
+
+def exe(pkg, name):
+    return os.path.join(get_package_prefix(pkg), "lib", pkg, name)
+
+
+pytestmark = pytest.mark.skipif(not os.path.exists(f"/sys/class/net/{IFACE}"), reason="vcan0 not present")
+
+
+class Ros:
+    def __init__(self):
+        rclpy.init()
+        self.node = rclpy.create_node("test_devices_client")
+        rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        self.msgs = {}
+        for topic, typ in [("/sim/status", DiagnosticArray), ("/sim/truth/joint_states", JointState),
+                           ("/ak45/state", JointState), ("/servo/state", JointState), ("/finger/state", JointState),
+                           ("/ak45/command_result", CommandResult), ("/servo/command_result", CommandResult),
+                           ("/finger/command_result", CommandResult), ("/finger/pressure", Pressure)]:
+            self.msgs[topic] = []
+            self.node.create_subscription(typ, topic, self.msgs[topic].append, rel)
+        self.pubs = {d: self.node.create_publisher(JointState, f"/{d}/command", rel) for d in ("ak45", "finger", "servo")}
+        self.ex = SingleThreadedExecutor()
+        self.ex.add_node(self.node)
+        threading.Thread(target=self.ex.spin, daemon=True).start()
+
+    def wait(self, cond, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def call(self, srv_type, name, req):
+        c = self.node.create_client(srv_type, name)
+        assert c.wait_for_service(timeout_sec=10.0), name
+        f = c.call_async(req)
+        assert self.wait(f.done, 5.0), name
+        return f.result()
+
+    def command(self, dev, names, degs):
+        """Publish /{dev}/command (rad) and return the matching /{dev}/command_result."""
+        pub = self.pubs[dev]
+        assert self.wait(lambda: pub.get_subscription_count() > 0, 5.0)
+        topic = f"/{dev}/command_result"
+        for _ in range(3):
+            m = JointState()
+            m.header.stamp = self.node.get_clock().now().to_msg()
+            m.name, m.position = list(names), [math.radians(d) for d in degs]
+            pub.publish(m)
+            key = (m.header.stamp.sec, m.header.stamp.nanosec)
+            found = []
+            if self.wait(lambda: bool(found.extend(r for r in list(self.msgs[topic])
+                                                   if (r.header.stamp.sec, r.header.stamp.nanosec) == key) or found), 1.0):
+                return found[0]
+        raise AssertionError(f"no {topic} for {names}")
+
+    def offsets(self):
+        assert self.wait(lambda: len(self.msgs["/sim/status"]) > 0, 10.0)
+        kv = {v.key: v.value for v in self.msgs["/sim/status"][-1].status[0].values}
+        return [float(kv[f"ak45_{i}_offset_deg"]) for i in (1, 2, 3, 4)]
+
+    def deg(self, topic, joint):
+        m = self.msgs[topic][-1]
+        return math.degrees(m.position[list(m.name).index(joint)])
+
+    def close(self):
+        self.ex.shutdown()
+        self.node.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.fixture(scope="module")
+def ros():
+    r = Ros()
+    yield r
+    r.close()
+
+
+def stop(p):
+    if p.poll() is None:
+        p.send_signal(signal.SIGINT)
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+@pytest.fixture
+def stack(ros):
+    for v in ros.msgs.values():
+        v.clear()
+    procs = [subprocess.Popen([exe("jax_sim", "sim_node"), "--ros-args", "-p", "seed:=1", "-p", f"can_interface:={IFACE}"])]
+    assert ros.wait(lambda: len(ros.msgs["/sim/status"]) > 0, 20.0)
+    procs.append(subprocess.Popen([exe("jax_can", "can_node"), "--ros-args", "-p", f"can_interface:={IFACE}"]))
+    for n in ("ak45_node", "finger_node", "servo_node"):
+        procs.append(subprocess.Popen([exe("jax_devices", n)]))
+    for d in ("ak45", "finger", "servo"):
+        assert ros.wait(lambda: ros.pubs[d].get_subscription_count() > 0, 10.0), d
+    time.sleep(0.5)
+    yield procs
+    for p in reversed(procs):
+        stop(p)
+
+
+def arm(ros):
+    assert ros.call(Trigger, "/can/arm", Trigger.Request()).success
+
+
+def test_before_preset_rejected(stack, ros):
+    with can.Bus(interface="socketcan", channel=IFACE) as bus:
+        r = ros.command("ak45", [ELBOW], [20.0])
+        assert r.accepted is False and "preset" in r.reason
+        t, seen = time.monotonic(), []
+        while time.monotonic() - t < 0.5:
+            m = bus.recv(0.05)
+            if m is not None and m.is_extended_id and m.arbitration_id == 0x404:
+                seen.append(m)
+    assert seen == []
+    assert ros.msgs["/ak45/state"] == []
+
+
+def test_preset_arm_and_move_elbow(stack, ros):
+    assert ros.call(SetPreset, "/ak45/set_preset", SetPreset.Request(preset_deg=ros.offsets())).success
+    arm(ros)
+    r = ros.command("ak45", [ELBOW], [20.0])
+    assert r.accepted and list(r.sent_id) == [4] and r.target == "ak45", (r.accepted, list(r.sent_id), r.reason)
+    assert ros.wait(lambda: abs(ros.deg("/sim/truth/joint_states", ELBOW) - 20.0) < 0.5, 3.0)
+    assert ros.wait(lambda: ros.msgs["/ak45/state"] and abs(ros.deg("/ak45/state", ELBOW) - 20.0) < 0.5, 2.0)
+
+
+def test_out_of_limit_rejected(stack, ros):
+    assert ros.call(SetPreset, "/ak45/set_preset", SetPreset.Request(preset_deg=ros.offsets())).success
+    r = ros.command("ak45", ["shoulder_roll_to_shoulder_yaw"], [60.0])
+    assert r.accepted is False and "limit" in r.reason
+
+
+def test_servo_and_finger(stack, ros):
+    assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[])).success
+    assert ros.call(SetPreset, "/finger/set_preset", SetPreset.Request(preset_deg=[])).success
+    arm(ros)
+    r = ros.command("servo", ["under_arm_to_wrist_pitch"], [30.0])
+    assert r.accepted and list(r.sent_id) == [9], (r.accepted, list(r.sent_id), r.reason)
+    assert ros.wait(lambda: abs(ros.deg("/sim/truth/joint_states", "under_arm_to_wrist_pitch") - 30.0) < 1.0, 2.0)
+    assert ros.wait(lambda: ros.msgs["/servo/state"] and abs(ros.deg("/servo/state", "under_arm_to_wrist_pitch") - 30.0) < 0.1, 2.0)
+    r = ros.command("finger", ["hand_base_to_finger_1_1"], [10.0])
+    assert r.accepted and list(r.sent_id) == [0]
+    assert ros.wait(lambda: abs(ros.deg("/sim/truth/joint_states", "hand_base_to_finger_1_1") - 10.0) < 1.0, 2.0)
+
+
+def test_servo_state_only_after_sent(stack, ros):
+    assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[])).success
+    r = ros.command("servo", ["under_arm_to_wrist_pitch"], [30.0])       # not armed: can_node sends nothing
+    assert r.accepted is True and list(r.sent_id) == [] and "NotArmed" in r.reason
+    time.sleep(0.5)
+    assert ros.msgs["/servo/state"] == []
+
+
+def test_pressure_topic(stack, ros):
+    ros.msgs["/finger/pressure"].clear()
+    time.sleep(1.0)
+    n = len(ros.msgs["/finger/pressure"])
+    assert 8 <= n <= 12, n
+    p = ros.msgs["/finger/pressure"][-1]
+    assert len(p.adc01) == 6 and len(p.force_n) == 6
+    assert all(v == 0.0 for v in p.adc01) and all(v == 0.0 for v in p.force_n)
+
+
+# ---------------------------------------------------------------- final-review fixes
+def _publish(ros, dev, names, degs, stamp=None):
+    m = JointState()
+    if stamp is not None:
+        m.header.stamp = stamp
+    m.name, m.position = list(names), [math.radians(d) for d in degs]
+    ros.pubs[dev].publish(m)
+
+
+def _alive(procs):
+    return all(p.poll() is None for p in procs)
+
+
+def _setup_all(ros):
+    assert ros.call(SetPreset, "/ak45/set_preset", SetPreset.Request(preset_deg=ros.offsets())).success
+    assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[])).success
+    assert ros.call(SetPreset, "/finger/set_preset", SetPreset.Request(preset_deg=[])).success
+    arm(ros)
+    for d in ("ak45", "finger", "servo"):
+        assert ros.wait(lambda: ros.pubs[d].get_subscription_count() > 0, 5.0)
+
+
+def test_zero_stamp_commands_each_get_own_result(stack, ros):
+    _setup_all(ros)
+    ros.msgs["/servo/command_result"].clear()
+    _publish(ros, "servo", ["under_arm_to_wrist_pitch"], [10.0])     # default (zero) header
+    _publish(ros, "servo", ["wrist_pitch_to_wrist_yaw"], [10.0])
+    assert ros.wait(lambda: len(ros.msgs["/servo/command_result"]) >= 2, 2.0)
+    time.sleep(0.3)
+    sent = sorted(list(r.sent_id) for r in ros.msgs["/servo/command_result"])
+    assert sent == [[8], [9]], sent
+    assert _alive(stack)
+
+
+def test_same_stamp_across_devices(stack, ros):
+    _setup_all(ros)
+    for k in ("/servo/command_result", "/finger/command_result", "/ak45/command_result"):
+        ros.msgs[k].clear()
+    stamp = ros.node.get_clock().now().to_msg()
+    _publish(ros, "servo", ["under_arm_to_wrist_pitch"], [10.0], stamp)
+    _publish(ros, "finger", ["hand_base_to_finger_1_1"], [10.0], stamp)
+    _publish(ros, "ak45", [ELBOW], [10.0], stamp)
+    for k in ("/servo/command_result", "/finger/command_result", "/ak45/command_result"):
+        assert ros.wait(lambda: len(ros.msgs[k]) >= 1, 2.0), k
+    time.sleep(0.3)
+    assert [list(r.sent_id) for r in ros.msgs["/servo/command_result"]] == [[9]]
+    assert [list(r.sent_id) for r in ros.msgs["/finger/command_result"]] == [[0]]
+    assert [list(r.sent_id) for r in ros.msgs["/ak45/command_result"]] == [[4]]
+    assert _alive(stack)
+
+
+def test_no_reply_from_can_node_times_out(stack, ros):
+    assert ros.call(SetPreset, "/ak45/set_preset", SetPreset.Request(preset_deg=ros.offsets())).success
+    stop(stack[1])                                                   # can_node gone
+    ros.msgs["/ak45/command_result"].clear()
+    _publish(ros, "ak45", [ELBOW], [10.0], ros.node.get_clock().now().to_msg())
+    assert ros.wait(lambda: len(ros.msgs["/ak45/command_result"]) >= 1, 2.0)
+    r = ros.msgs["/ak45/command_result"][0]
+    assert r.accepted is False and "can_node" in r.reason, r.reason

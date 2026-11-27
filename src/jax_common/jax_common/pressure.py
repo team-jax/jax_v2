@@ -25,6 +25,27 @@ def force_to_adc10(force_n: float, rc_kohm: float = 10.0) -> int:
     return round(rc_kohm / (r + rc_kohm) * 1023)
 
 
+def adc10_to_force_n(adc10: int, rc_kohm: float = 10.0) -> float:
+    """Inverse of force_to_adc10 (datasheet curve; provisional until a weight calibration, TODO #2).
+    0 -> 0 N. Readings below the 5 gf point give 5 gf; above the 4000 gf point give 4000 gf."""
+    if adc10 <= 0:
+        return 0.0
+    out = min(adc10, 1023) / 1023.0
+    r = rc_kohm * (1.0 - out) / out
+    if r >= RA12P_KOHM[0]:
+        gf = RA12P_GF[0]
+    elif r <= RA12P_KOHM[-1]:
+        gf = RA12P_GF[-1]
+    else:
+        for i in range(len(RA12P_KOHM) - 1):
+            r0, r1 = RA12P_KOHM[i], RA12P_KOHM[i + 1]
+            if r1 <= r <= r0:
+                t = (math.log(r) - math.log(r0)) / (math.log(r1) - math.log(r0))
+                gf = math.exp(math.log(RA12P_GF[i]) + t * (math.log(RA12P_GF[i + 1]) - math.log(RA12P_GF[i])))
+                break
+    return gf * 9.80665 / 1000.0
+
+
 def adc10_to_byte(adc10: int) -> int:
     return round(adc10 / 1023 * 255)
 

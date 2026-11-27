@@ -1,6 +1,6 @@
 import pytest
 
-from jax_common.pressure import (adc10_to_byte, byte_to_adc10, decode_pressure, encode_pressure,
+from jax_common.pressure import (adc10_to_byte, adc10_to_force_n, byte_to_adc10, decode_pressure, encode_pressure,
                                  force_to_adc10)
 
 
@@ -22,3 +22,10 @@ def test_byte_convention_roundtrip():
 def test_encode_rejects_wrong_count():
     with pytest.raises(ValueError):
         encode_pressure([0, 0, 0, 0, 0])
+
+
+def test_adc10_to_force_inverse():
+    assert adc10_to_force_n(0) == 0.0
+    for f in (0.2, 1.0, 2.0, 10.0):
+        assert abs(adc10_to_force_n(force_to_adc10(f)) - f) / f < 0.05
+    assert abs(adc10_to_force_n(1023) - 4000 * 9.80665 / 1000) < 1e-6

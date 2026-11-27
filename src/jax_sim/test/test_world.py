@@ -146,3 +146,24 @@ def test_limp_elbow_comes_to_rest(world):
     a = world.q()["upper_arm_to_under_arm"]
     run(world, 0.5)
     assert abs(math.degrees(world.q()["upper_arm_to_under_arm"] - a)) < 1.0
+
+
+@pytest.mark.parametrize("joint,deg", [("under_arm_to_wrist_pitch", 30.0), ("wrist_pitch_to_wrist_yaw", 30.0),
+                                       ("wrist_yaw_to_hand_base", 30.0), ("hand_base_to_rotation_base", -30.0),
+                                       ("upper_arm_to_under_arm", 20.0), ("hand_base_to_finger_1_1", 20.0),
+                                       ("rotation_base_to_finger_3_1", -20.0)])
+def test_powered_joint_settles_without_oscillation(world, joint, deg):
+    """Light distal links must not limit-cycle at the torque limit (AK45s limp, like after power-on)."""
+    t = {n: 0.0 for n in world.joint_names}
+    for n in AK45_JOINTS:
+        t[n] = None
+    world.set_targets(t)
+    world.settle()
+    t[joint] = math.radians(deg)
+    world.set_targets(t)
+    run(world, 1.5)
+    worst = 0.0
+    for _ in range(250):                       # last 0.5 s
+        world.step()
+        worst = max(worst, abs(math.degrees(world.q()[joint]) - deg))
+    assert worst < 1.0, (joint, worst)

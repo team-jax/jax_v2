@@ -48,6 +48,7 @@ services:
     environment:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTEST_ADDOPTS=-p no:cacheprovider
+      - ROS_DOMAIN_ID=77          # isolated from dev/sim running on the host network
 
 volumes:
   jax_build:

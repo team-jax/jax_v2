@@ -30,6 +30,6 @@ def executables(ld):
 @pytest.mark.parametrize("name,iface", [("sim.launch.py", "vcan0"), ("robot.launch.py", "can0")])
 def test_includes_can_node_and_description(name, iface):
     ld = load(name)
-    assert sorted(executables(ld)) == ["can_node", "robot_state_publisher"]
+    assert sorted(executables(ld)) == ["ak45_node", "can_node", "finger_node", "robot_state_publisher", "servo_node"]
     can_args = [dict(e.launch_arguments) for e in ld.entities if isinstance(e, IncludeLaunchDescription)]
     assert {"can_interface": iface} in can_args

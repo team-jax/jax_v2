@@ -61,6 +61,10 @@ class WorldParams:
     # chosen so a limp joint still falls under real gravity loads but stops on small ones.
     ak45_damping: float = 0.5           # N*m*s/rad
     ak45_frictionloss: float = 0.15     # N*m
+    # Reflected rotor inertia of the geared arm actuators (AK45 36:1, hobby servos). Isaac used 0; here
+    # the light forearm-roll / hand-roll / RotationBody links otherwise limit-cycle at their torque limit
+    # (one 2 ms step at 3.92 N*m on ~1e-4 kg*m^2 overshoots by tens of degrees). Not in the spec.
+    arm_armature: float = 0.01          # kg*m^2
 
 
 def _aruco_png(params: WorldParams, path: str) -> None:
@@ -142,8 +146,7 @@ class World:
                 spec.joint(n).damping = [params.ak45_damping, 0.0, 0.0]
                 spec.joint(n).frictionloss = params.ak45_frictionloss
             finger = i in FINGER_ISAAC
-            if finger:
-                spec.joint(n).armature = FINGER_ARMATURE
+            spec.joint(n).armature = FINGER_ARMATURE if finger else params.arm_armature
             a = spec.add_actuator(name=f"act_{n}", target=n, trntype=mujoco.mjtTrn.mjTRN_JOINT)
             a.set_to_position(kp=FINGER_KP if finger else ARM_KP, kv=FINGER_KV if finger else ARM_KV)
             lim = FINGER_FORCE_LIMIT if finger else FORCE_LIMIT[i]

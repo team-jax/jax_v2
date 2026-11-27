@@ -1,0 +1,6 @@
+# Device node preset (docs/ARCHITECTURE.md §3).
+float64[] preset_deg   # ak45: 4 values = power-on position of motor 1-4 (deg), measured by init_service
+                       # finger/servo: empty = use joints.yaml zero_deg
+---
+bool success
+string message

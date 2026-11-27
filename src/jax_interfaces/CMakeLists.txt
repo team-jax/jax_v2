@@ -10,6 +10,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/CommandResult.msg"
   "msg/Ak45Feedback.msg"
   "msg/PressureRaw.msg"
+  "msg/Pressure.msg"
+  "srv/SetPreset.srv"
   "srv/SimReset.srv"
   "srv/SimFault.srv"
   DEPENDENCIES std_msgs

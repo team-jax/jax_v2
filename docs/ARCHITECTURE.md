@@ -182,6 +182,12 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ### 5.2 `ak45_node` / `finger_node` / `servo_node` [요구 + 세부 제안]
 
+> 구현: 계획 2(`src/jax_devices`), 시뮬레이터 위 통합 시험 완료(2026-11-27). **실물 미시험.**
+> - 명령 관절 이름은 URDF 관절 이름(`joints.yaml`의 `joint`). 노드마다 자기 관절만 받고, 하나라도 틀리면 통째로 거부한다.
+> - **`/{dev}/command_result`**(`CommandResult`): 명령마다 정확히 하나, 호출자의 헤더 그대로. 장치 노드의 거부 / can_node 결과 중계 / can_node가 0.5 s 안에 답하지 않으면 거부. can_node로 보내는 MotorCommand의 `header.frame_id`에 노드 고유 키(`<dev>:<seq>`)를 넣어 짝짓는다(같은 스탬프·0 스탬프여도 섞이지 않음). robot_service는 이 토픽만 본다.
+> - 서보 노드(finger·servo)도 `set_preset`(빈 목록 = `joints.yaml` 영점) 전에는 명령을 받지 않는다. init_service가 시점을 정한다.
+> - 서비스 이름: `/ak45/set_preset`, `/finger/set_preset`, `/servo/set_preset`(`jax_interfaces/SetPreset`).
+
 공통:
 - `/{ak45,finger,servo}/command`(`sensor_msgs/JointState`, 관절 이름, **로봇 각도 rad**)를 받는다.
 - 관절 한계를 검사하고, `m = p + sign·q`로 바꿔 `/can/.../command`로 보낸다.

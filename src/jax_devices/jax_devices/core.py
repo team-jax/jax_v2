@@ -1,0 +1,94 @@
+"""Robot angle (virtual angle) <-> motor angle for one device node. Pure Python, no ROS.
+
+docs/ARCHITECTURE.md §3:  m = p + sign*q (deg),  q = sign*(m - p)
+- AK45: p = power-on position measured by init_service (set_preset with 4 values)
+- servo: p = joints.yaml zero_deg (set_preset with an empty list)
+Any bad entry rejects the whole command; nothing is clamped.
+"""
+import math
+from typing import Sequence
+
+from jax_common.joints import JointTable
+
+AK45_MAX_ABS_DEG = 360.0
+SERVO_MIN_DEG, SERVO_MAX_DEG = 0.0, 180.0
+STALE_S = 0.2                    # feedback older than this is left out of the state
+POLE_PAIRS, GEAR = 21, 36        # ERPM -> output shaft (approximate; position is what matters)
+EPS = 1e-6
+
+
+class CommandError(ValueError):
+    pass
+
+
+class DeviceCore:
+    def __init__(self, table: JointTable, kind: str, ids: Sequence[int]):
+        if kind not in ("ak45", "servo"):
+            raise ValueError(f"kind must be ak45 or servo, got {kind!r}")
+        self.kind = kind
+        self.joints = tuple(table.by_motor(kind, i) for i in ids)
+        self._by_name = {j.joint: j for j in self.joints}
+        self._by_id = {j.id: j for j in self.joints}
+        self._preset = None
+
+    @property
+    def has_preset(self) -> bool:
+        return self._preset is not None
+
+    def set_preset(self, preset_deg: Sequence[float]) -> None:
+        preset_deg = list(preset_deg)
+        if self.kind == "ak45":
+            if len(preset_deg) != len(self.joints) or not all(math.isfinite(v) for v in preset_deg):
+                raise ValueError(f"ak45 preset needs {len(self.joints)} finite values, got {preset_deg}")
+            self._preset = {j.id: float(v) for j, v in zip(self.joints, preset_deg)}
+        else:
+            if preset_deg:
+                raise ValueError("servo preset comes from joints.yaml zero_deg; send an empty list")
+            self._preset = {j.id: j.zero_deg for j in self.joints}
+
+    def to_motor(self, names: Sequence[str], positions_rad: Sequence[float]):
+        if self._preset is None:
+            raise CommandError("no preset yet (init_service must call set_preset)")
+        names, positions_rad = list(names), list(positions_rad)
+        if not names:
+            raise CommandError("empty command")
+        if len(names) != len(positions_rad):
+            raise CommandError("name/position length mismatch")
+        if len(set(names)) != len(names):
+            raise CommandError("duplicate joint name")
+        ids, motor = [], []
+        for n, q in zip(names, positions_rad):
+            j = self._by_name.get(n)
+            if j is None:
+                raise CommandError(f"joint {n!r} is not driven by this node")
+            if not math.isfinite(q):
+                raise CommandError(f"{n}: position is not finite")
+            deg = math.degrees(q)
+            lo, hi = j.limit_deg
+            if not lo - EPS <= deg <= hi + EPS:
+                raise CommandError(f"{n}: {deg:.2f} deg outside joint limit [{lo:g}, {hi:g}]")
+            m = self._preset[j.id] + j.sign * deg
+            if self.kind == "ak45" and abs(m) > AK45_MAX_ABS_DEG:
+                raise CommandError(f"{n}: motor angle {m:.2f} deg exceeds +-{AK45_MAX_ABS_DEG:g} (preset {self._preset[j.id]:.2f})")
+            if self.kind == "servo" and not SERVO_MIN_DEG - EPS <= m <= SERVO_MAX_DEG + EPS:
+                raise CommandError(f"{n}: servo angle {m:.2f} deg outside 0..180")
+            ids.append(j.id)
+            motor.append(min(max(m, SERVO_MIN_DEG), SERVO_MAX_DEG) if self.kind == "servo" else m)
+        return ids, motor
+
+    def joint_rad(self, motor_id: int, motor_deg: float) -> float:
+        j = self._by_id[motor_id]
+        return math.radians(j.sign * (motor_deg - self._preset[motor_id]))
+
+    def state_from_feedback(self, ids, position_deg, speed_erpm, age_s):
+        names, pos, vel = [], [], []
+        if self._preset is None:
+            return names, pos, vel
+        for i, p, s, a in zip(ids, position_deg, speed_erpm, age_s):
+            j = self._by_id.get(i)
+            if j is None or not a < STALE_S or not math.isfinite(p):
+                continue
+            names.append(j.joint)
+            pos.append(self.joint_rad(i, p))
+            vel.append(j.sign * s / (POLE_PAIRS * GEAR) * 2 * math.pi / 60.0)
+        return names, pos, vel
