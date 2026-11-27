@@ -35,9 +35,12 @@ def thumb_first(t: float) -> float:
     return math.radians(-30.0) * smoothstep((t - 1.0) / 3.0)
 
 
+PREGRASP_LOWER_M = 0.010   # README 7.3 (25550): 0.005. 1.0 cm by user decision 2026-11-27: finger 1 (top) reached the cube
+
+
 def push_delta(tables, dx: float, dy: float, e: float = 0.0) -> np.ndarray:
-    """README 7.3: F(e_F) - S_5(e), wrist yaw +12 deg; e_F = max(e - 0.005, -0.01) (25550 rule)."""
-    e_f = max(e - 0.005, -0.01)
+    """README 7.3: F(e_F) - S_5(e), wrist yaw +12 deg; e_F = max(e - PREGRASP_LOWER_M, -0.01) (README floor)."""
+    e_f = max(e - PREGRASP_LOWER_M, -0.01)
     d = tables.pregrasp_end(dx, dy, e_f) - tables.raise_shift(8.0, dx, dy, e)
     d[6] += math.radians(PUSH_ROLL_DEG)
     return d

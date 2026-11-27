@@ -260,6 +260,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - `Chain(tables, kin, policy, cube_pos, cube_yaw_deg).step(StepInput) -> StepOutput`: 한 번 = 60 Hz 한 스텝, 시간은 스텝 수 × 1/60 s. 출력은 14관절 목표각(Isaac 순서, rad, 문서 부호). 단계 `raise → settle(8.65 s 고정) → push(45스텝) → grasp → return → done`, 실패 `failed`.
 > - 큐브는 문서 월드 좌표로 받는다(`cube_pos`, 시작 때 yaw 1회). 놓는 범위(`reach_mask_v65`) 밖이면 생성할 때 거부한다.
 > - 쥐기 시작부터 10 s 안에 큐브가 4 cm 이상 0.5 s 들리지 않으면 `failed`("no lift"), 복귀 시작부터 5 s 안에 완료 조건이 안 되면(복귀 중 떨어뜨림) `failed`. 입력·정책 출력에 NaN이 있으면 `ChainError`.
+> - **사전 파지를 README보다 0.5 cm 더 낮춘다**(1.0 cm, 2026-11-27 사용자 결정, `raise_path.PREGRASP_LOWER_M`). README 규칙(0.5 cm)에서는 맨 위 손가락 1이 큐브 윗면보다 약 3 cm 위에 있어 손가락 2 + 엄지로만 쥐었다. MuJoCo 15번 비교: 0.5 cm 성공 15/15, 손가락 1이 거의 안 닿은 경우 3/15; 1.0 cm 성공 15/15, 손가락 1 모두 닿음(손가락–책상 접촉력 2.2 → 4.1 N); 1.5 cm는 가장자리 칸에서 실패. README 하한 −1 cm는 그대로다.
 > - 모터로 보내는 목표는 관절마다 1 rad/s 넘게 바뀌지 않는다(README 5.3 학습 모터의 속도 한계). 가장자리 큐브의 밀어 넣기가 최대 2.3 rad/s를 내던 것을 막는다. 관측에는 제한 전 목표를 넣는다(학습과 같음).
 > - 시뮬레이터(jax_sim)는 MuJoCo no-slip을 켠다(`noslip_iterations = 10`, 2026-11-27 사용자 승인). 끄면 접촉이 하중에 밀려 큐브가 손에서 미끄러진다. 켠 상태에서 체인이 큐브 4곳 모두 완료, 15.3–16.0 cm 들어 올림(README 14.3–16.0 cm).
 > - 큐브를 못 보는 스텝(`cube_pos=None`)은 마지막 위치를 유지하고 속도 0, 연속 스텝 수를 `missing_steps`로 낸다. 몇 스텝에서 멈출지는 robot_service(계획 5)가 정한다(TODO #9).

@@ -33,10 +33,36 @@ def test_push_delta_readme_examples(tables):      # README 7.3 examples were mad
         assert np.allclose(np.degrees(f), want, atol=0.01), (dx, dy, np.degrees(f))
 
 
-def test_push_delta_final_rule(tables):           # e_F = -0.005 (25550): values from the tables, 2026-11-27
-    assert np.allclose(np.degrees(push_delta(tables, 0, 0)), [8.36, 0, 0.19, -4.62, 0.09, -3.73, 12.35, 0], atol=0.01)
-    assert np.allclose(np.degrees(push_delta(tables, 0.02, -0.28)),
-                       [18.28, 0, -21.43, -17.29, -5.83, 6.50, 2.44, 0], atol=0.01)
+def test_push_delta_final_rule(tables):
+    """Pre-grasp lowered 1.0 cm (user decision 2026-11-27; README 25550 rule: 0.5 cm): F blended at
+    e_F = max(e - 0.010, -0.01). In the MuJoCo sweep finger 1 (the top finger) then touched the cube in
+    15/15 runs instead of 12/15, with 15/15 grasps done (1.5 cm failed at the edge cell (-0.12, +0.16))."""
+    for dx, dy in [(0, 0), (0.02, -0.28), (-0.12, 0.16)]:
+        want = tables.pregrasp_end(dx, dy, -0.010) - tables.raise_shift(8.0, dx, dy, 0.0)
+        want[6] += np.radians(12.0)
+        assert np.allclose(push_delta(tables, dx, dy), want, atol=1e-9), (dx, dy)
+    # a table measured 0.5 cm lower (e = -0.005) stays at the README floor -0.01
+    want = tables.pregrasp_end(0, 0, -0.010) - tables.raise_shift(8.0, 0, 0, -0.005)
+    want[6] += np.radians(12.0)
+    assert np.allclose(push_delta(tables, 0, 0, e=-0.005), want, atol=1e-9)
+
+
+def test_pregrasp_hand_half_a_centimetre_lower_than_the_readme_rule(tables):
+    from conftest import URDF
+    from jax_policy.constants import ARM_IDS
+    from jax_policy.kinematics import Kinematics
+    from jax_policy.raise_path import p_geo
+    k = Kinematics(URDF)
+    end8 = p_geo(8.0) + tables.raise_shift(8.0, 0, 0)
+
+    def tip_z(delta):
+        q = np.zeros(14)
+        q[list(ARM_IDS)] = end8 + delta
+        q[12] = np.radians(-30)
+        return k.fk(q).tip_mid[2]
+    readme = tables.pregrasp_end(0, 0, -0.005) - tables.raise_shift(8.0, 0, 0)
+    readme[6] += np.radians(12.0)
+    assert abs((tip_z(push_delta(tables, 0, 0)) - tip_z(readme)) + 0.005) < 0.002
 
 
 def test_theta_examples(tables):                  # README 8.1
