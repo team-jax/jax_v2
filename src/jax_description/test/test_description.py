@@ -1,4 +1,4 @@
-"""jax_description: robot_v3 (unchanged) + RealSense D435 on a fixed joint (provisional pose, TODO #3)."""
+"""jax_description: robot_v3 (holder joint turns with the camera) + RealSense D455 on the stand holder (TODO #3)."""
 import math
 import os
 
@@ -14,11 +14,11 @@ JOINTS = ["shoulder_pitch_to_shoulder_roll", "shoulder_roll_to_shoulder_yaw", "s
           "wrist_yaw_to_hand_base", "hand_base_to_finger_1_1", "finger_1_1_to_finger_1_2",
           "hand_base_to_finger_2_1", "finger_1_2_to_finger_2_2", "hand_base_to_rotation_base",
           "rotation_base_to_finger_3_1", "finger_3_1_to_finger_3_2"]
-TARGET_BASE = np.array([-0.2098, -0.3189, 0.765])  # aim point doc world (-0.3189, 0.2198, 0.76) in base_link
+HOLDER_PIVOT = np.array([0.005, -0.089, 1.262])     # holder tilt axis (base x) through this point, Holder_1.dae
 
 
-def robot():
-    return URDF.from_xml_string(xacro.process_file(XACRO).toxml())
+def robot(**args):
+    return URDF.from_xml_string(xacro.process_file(XACRO, mappings={k: str(v) for k, v in args.items()}).toxml())
 
 
 def tf(origin):
@@ -63,11 +63,43 @@ def test_mesh_paths_are_package_uris_and_exist():
     assert n >= 30   # 17 visual + 16 collision in robot_v3
 
 
-def test_optical_axis_points_at_aim_point():
-    m = chain(robot(), "base_link", "camera_color_optical_frame")
-    origin, z = m[:3, 3], m[:3, 2]
-    to_target = (TARGET_BASE - origin) / np.linalg.norm(TARGET_BASE - origin)
-    assert math.degrees(math.acos(float(np.clip(z @ to_target, -1, 1)))) < 4.0
+def test_camera_on_holder_follows_pitch():
+    """camera_mount holder: optical axis toward base -y (the table; yaw is fixed), pitch below horizontal from the arg
+    (default 45); the Holder link turns with it about the pivot, so the camera keeps its place on the plate."""
+    on_plate = None
+    for args, pitch in (({}, 45.0), ({"camera_pitch_deg": 65}, 65.0), ({"camera_pitch_deg": 75}, 75.0)):
+        r = robot(camera_mount="holder", **args)
+        z = chain(r, "base_link", "camera_color_optical_frame")[:3, 2]
+        assert abs(z[0]) < 1e-9 and z[1] < 0, z
+        assert abs(math.degrees(math.asin(-z[2])) - pitch) < 1e-6, z
+        assert np.allclose(chain(r, "base_link", "camera_holder_tilt")[:3, 3], HOLDER_PIVOT)
+        holder_to_camera = np.linalg.inv(chain(r, "base_link", "Holder")) @ chain(r, "base_link", "camera_link")
+        on_plate = holder_to_camera if on_plate is None else on_plate
+        assert np.allclose(holder_to_camera, on_plate, atol=1e-9), args
+    exported = robot(camera_mount="holder").joint_map["base_link_to_holder"].origin
+    assert np.allclose(exported.xyz, [-0.2, -0.04, 1.232]) and np.allclose(exported.rpy, [1.570796, 0, 0])
+
+
+def test_default_is_the_placeholder_pose():
+    """Default (camera_mount custom, until the head URDF exists): the holder geometry at pitch 65 with the pivot 0.16 m
+    higher, on base_link; the holder itself stays as exported."""
+    r = robot()
+    assert r.joint_map["camera_joint"].parent == "base_link" and "camera_holder_tilt" not in r.link_map
+    expected = chain(robot(camera_mount="holder", camera_pitch_deg=65), "base_link", "camera_bottom_screw_frame")
+    expected[2, 3] += 0.16
+    assert np.allclose(chain(r, "base_link", "camera_bottom_screw_frame"), expected, atol=1e-6)
+    assert np.allclose(r.joint_map["base_link_to_holder"].origin.rpy, [1.570796, 0, 0])
+
+
+def test_custom_camera_mount():
+    """camera_mount custom (the later head mount): the D455 origin at camera_xyz / camera_rpy in camera_parent; the
+    holder stays as robot_v3 exports it."""
+    r = robot(camera_mount="custom", camera_parent="Holder", camera_xyz="0.01 0.02 0.03", camera_rpy="0.1 0.2 0.3")
+    j = r.joint_map["camera_joint"]
+    assert j.parent == "Holder"
+    assert np.allclose(j.origin.xyz, [0.01, 0.02, 0.03]) and np.allclose(j.origin.rpy, [0.1, 0.2, 0.3])
+    assert np.allclose(r.joint_map["base_link_to_holder"].origin.rpy, [1.570796, 0, 0])
+    assert "camera_holder_tilt" not in r.link_map
 
 
 def test_shoulder_height():

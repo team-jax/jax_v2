@@ -1,4 +1,4 @@
-"""RealSense D435-like RGB-D camera (848x480, fx=fy=615), pose from jax_description. Headless (EGL)."""
+"""RealSense D455-like RGB-D camera (848x480, fx=fy=424), pose from jax_description. Headless (EGL)."""
 import math
 import os
 import time
@@ -8,13 +8,16 @@ import numpy as np
 import pytest
 from ament_index_python.packages import get_package_share_directory
 
-from jax_sim.camera import CX, CY, FX, HEIGHT, WIDTH, SimCamera, optical_pose_world
+from jax_sim.camera import CX, CY, FX, HEIGHT, WIDTH, SimCamera, depth_fov_mask, optical_pose_world
 from jax_sim.world import World
 
 SHARE = get_package_share_directory("jax_description")
 XACRO = os.path.join(SHARE, "urdf", "jax.urdf.xacro")
-AIM = np.array([-0.3189, 0.2198, 0.76])    # jax_description provisional aim point
-TOP_CENTER = np.array([-0.285, 0.26, 0.785])
+AXIS = np.array([-math.cos(math.radians(65)), 0.0, -math.sin(math.radians(65))])  # default placeholder pose:
+                                                                                 # toward the table (world -x), 65 down
+CUBE_XY = (-0.395, 0.17)        # reach cell (dx -0.11, dy -0.09): valid at all 7 yaws at the default pose, the holder
+                                # at 45 and 65 deg (scripts/camera_coverage.py)
+TOP_CENTER = np.array([*CUBE_XY, 0.785])
 
 
 @pytest.fixture(scope="module")
@@ -27,26 +30,21 @@ def setup():
 
 
 def test_pose_from_description(setup):
-    _, _, pos, R = setup
-    v = (AIM - pos) / np.linalg.norm(AIM - pos)
-    assert math.degrees(math.acos(float(np.clip(R[:, 2] @ v, -1, 1)))) < 4.0
+    _, _, _, R = setup
+    assert math.degrees(math.acos(float(np.clip(R[:, 2] @ AXIS, -1, 1)))) < 0.5
 
 
-def test_cube_range_in_view(setup):
-    _, cam, _, _ = setup
-    for dx in (-0.14, 0.02):
-        for dy in (-0.28, 0.28):
-            c = np.array([-0.285 + dx, 0.26 + dy])
-            for ox in (-0.025, 0.025):
-                for oy in (-0.025, 0.025):
-                    for z in (0.735, 0.785):
-                        u, v, d = cam.project(np.array([c[0] + ox, c[1] + oy, z]))
-                        assert d > 0 and 0 <= u < WIDTH and 0 <= v < HEIGHT, (dx, dy, u, v)
+def test_d455_view_and_depth_fov():
+    """90 deg colour HFOV; the 87 x 58 deg depth FOV leaves ~21 px without depth at the left / right edges."""
+    assert abs(math.degrees(2 * math.atan(CX / FX)) - 90.0) < 0.01
+    m = depth_fov_mask()
+    cols, rows = np.where(m.any(axis=0))[0], np.where(m.any(axis=1))[0]
+    assert (cols[0], WIDTH - 1 - cols[-1]) == (22, 21) and (rows[0], HEIGHT - 1 - rows[-1]) == (5, 4)
 
 
 def test_depth_at_cube_top_center(setup):
     w, cam, _, _ = setup
-    w.place_cube(-0.285, 0.26, 0.0)
+    w.place_cube(*CUBE_XY, 0.0)
     rgb, depth = cam.render()
     assert rgb.shape == (HEIGHT, WIDTH, 3) and rgb.dtype == np.uint8
     assert depth.shape == (HEIGHT, WIDTH) and depth.dtype == np.uint16
@@ -58,12 +56,12 @@ def test_depth_values_in_range_or_zero(setup):
     _, cam, _, _ = setup
     _, depth = cam.render()
     nz = depth[depth > 0]
-    assert nz.size > 0 and nz.min() >= 200 and nz.max() <= 3000
+    assert nz.size > 0 and nz.min() >= 345 and nz.max() <= 3000    # D455 Min-Z 0.345 m at 848x480
 
 
 def test_aruco_detected_at_reference(setup):
     w, cam, _, _ = setup
-    w.place_cube(-0.285, 0.26, math.radians(20))
+    w.place_cube(*CUBE_XY, math.radians(20))
     rgb, _ = cam.render()
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -88,7 +86,7 @@ def test_first_render_uses_camera_pose():
     from jax_common.joints import JointTable
     table = JointTable.load(os.path.join(os.path.dirname(__file__), "..", "..", "jax_common", "config", "joints.yaml"))
     w = World.build(os.path.join(SHARE, "robot_v3"), table)
-    w.place_cube(-0.285, 0.26, math.radians(20))
+    w.place_cube(*CUBE_XY, math.radians(20))
     cam = SimCamera(w, *optical_pose_world(XACRO))
     rgb, _ = cam.render()
     d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -98,11 +96,13 @@ def test_first_render_uses_camera_pose():
 
 
 def test_reach_cells_mostly_visible(setup):
-    """Line of sight camera -> cube top for every reachable cell (reach_mask_v65). With the provisional
-    CAMERA.md mount the stand's top bar (Holder) hides 7 of 232 near cells (dy -0.26..-0.30);
-    this pins that so a pose change that hides more is noticed (docs/TODO.md #3)."""
+    """Line of sight camera -> cube top for every reachable cell (reach_mask_v65), through what the camera renders
+    (geom groups 0-2: not the holder's bounding box). Occlusion only; which cells are in the image, per mount
+    setting, is scripts/camera_coverage.py's job. The old CAMERA.md mount behind the stand's top bar hid 7 of 232
+    near cells; nothing hides any from the holder mount (docs/TODO.md #3)."""
     import mujoco
     w, _, pos, _ = setup
+    RENDERED_GROUPS = np.array([1, 1, 1, 0, 0, 0], np.uint8)        # MuJoCo's default visible geom groups
     mask = np.load(os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "deploy", "reach_mask_v65.npz"))
     gid = np.array([-1], np.int32)
     hidden = total = 0
@@ -113,7 +113,7 @@ def test_reach_cells_mostly_visible(setup):
             total += 1
             w.place_cube(-0.285 + gx, 0.26 + gy, 0.0)
             v = np.array([-0.285 + gx, 0.26 + gy, 0.785]) - pos
-            mujoco.mj_ray(w.model, w.data, pos, v / np.linalg.norm(v), None, 1, -1, gid)
+            mujoco.mj_ray(w.model, w.data, pos, v / np.linalg.norm(v), RENDERED_GROUPS, 1, -1, gid)
             hidden += w.model.geom(gid[0]).name not in ("cube_box", "cube_marker")
     assert total == 232
-    assert hidden <= 7, hidden
+    assert hidden == 0, hidden

@@ -34,8 +34,11 @@ os.environ["FASTRTPS_DEFAULT_PROFILES_FILE"] = os.path.join(os.path.dirname(os.p
 IFACE = "vcan_vis"
 REPORT = "/build/vision_sim_errors.txt"
 REF_X, REF_Y = -0.285, 0.26
-POSES = [(0.0, 0.0, 0.0), (0.02, 0.26, 25.0), (-0.14, 0.0, -30.0), (0.0, -0.22, 40.0), (-0.06, 0.12, -44.0)]
-# (dx, dy, yaw_deg): far corner, deep row, near row (dy > -0.24: the stand's top bar hides dy -0.26..-0.30, TODO #3), wrap edge
+POSES = [(-0.09, -0.03, 0.0), (-0.13, 0.05, 30.0), (-0.01, -0.21, 15.0), (-0.07, 0.13, -30.0), (-0.05, -0.19, -45.0)]
+# (dx, dy, yaw_deg): middle, far row, near row (left), right side, wrap edge. All in view from the default camera pose
+# (every reach cell is) and from the holder at 45 deg, where the nearest row (dx > 0) and dy > +0.16 are outside the image
+# (scripts/camera_coverage.py, TODO #3). Reach cell centres, valid at all 7 tested yaws, errors <= 2 mm there.
+HOME = POSES[0]                                            # a pose the camera sees, for (re)starting
 
 
 def _have_iface():
@@ -184,6 +187,7 @@ def stack():
     s = Stack()
     try:
         assert s.wait(lambda: len(s.status) > 0, 20.0), "no /sim/status"
+        s.reset_cube(REF_X + HOME[0], REF_Y + HOME[1], HOME[2])   # start from a pose known to be in view
         assert s.wait_valid(30.0), "no valid /vision/cube"
         yield s
     finally:
@@ -204,10 +208,11 @@ def test_cube_matches_truth(stack, dx, dy, yaw):
 
 
 def test_cube_out_of_view_is_invalid(stack):
-    x, y = -0.50, -0.40                                    # on the table, outside the image
+    x, y = 1.0, 0.26                                       # behind the stand (falls to the floor): the default camera
+                                                           # pose sees the whole table, so no table spot is out of view
     assert not stack.cube_in_image(x, y)                   # precondition from jax_description pose (camera may move, TODO #3)
     stack.reset_cube(x, y, 0.0)
     msgs = stack.collect_cubes(seconds=1.5, skip=0.5)
     assert len(msgs) >= 5 and not any(m.valid for m in msgs) and all(m.confidence == 0.0 for m in msgs)
-    stack.reset_cube(REF_X, REF_Y, 0.0)
+    stack.reset_cube(REF_X + HOME[0], REF_Y + HOME[1], HOME[2])
     assert stack.wait_valid(timeout=3.0)                   # back in view -> valid again, no restart

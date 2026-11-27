@@ -46,6 +46,13 @@ PALM_BODIES = ("MG996R", "RotationBody")
 MU = {"finger_cube": 2.0, "cube_table": 1.6, "finger_table": 1.6, "robot_cube": 1.2, "robot_table": 0.8}
 # collision bits: robot geoms never collide with each other or (dynamically) with cube/table
 BIT_FLOOR, BIT_ROBOT, BIT_CUBE = 1, 2, 4
+# The camera holder's collision mesh (robot_v3 Holder_1_collision.stl) is the holder's bounding box: 10 x 11 x 26 cm
+# around the bracket the camera sits on, so it encloses the lens or stands in front of it. It goes in a geom group
+# that is not rendered by default (camera images, viewer); it still takes part in contacts. The real holder is
+# behind the lens at every mount setting (scripts/camera_coverage.py checks this). The holder turns with the camera
+# pitch like in jax_description (World.set_holder_pose).
+HIDDEN_GROUP = 3
+HIDDEN_BODIES = ("Holder",)
 
 
 @dataclass
@@ -113,7 +120,9 @@ class World:
 
     # ------------------------------------------------------------------ build
     @staticmethod
-    def build(robot_dir: str, table: JointTable, params: WorldParams = WorldParams()) -> "World":
+    def build(robot_dir: str, table: JointTable, params: WorldParams = WorldParams(),
+              holder_pose=None) -> "World":
+        """holder_pose: 4x4 base_link <- Holder from jax_description (jax_sim.camera.model_frames); None = robot_v3's."""
         urdf_path = os.path.join(robot_dir, "urdf", "JAXV3_Assembly.urdf")
         meshdir = os.path.join(robot_dir, "meshes", "JAXV3_Assembly")
         text = open(urdf_path).read()
@@ -136,6 +145,8 @@ class World:
             for i, g in enumerate(b.geoms):
                 g.name = f"{b.name}_col{i}"
                 g.contype, g.conaffinity = BIT_ROBOT, 0
+                if b.name in HIDDEN_BODIES:
+                    g.group = HIDDEN_GROUP
                 robot_geoms.append((b.name, g.name))
 
         names = []
@@ -207,9 +218,20 @@ class World:
                     pad_geoms[gid] = k
         cube_ids = {model.geom(n).id for n in cube_geoms}
         w = World(model, data, table, names, act_of, pad_geoms, cube_ids, pad_bodies)
+        if holder_pose is not None:
+            w.set_holder_pose(holder_pose)
         w.reset_robot()
         w.place_cube(-0.285, 0.26, 0.0)
         return w
+
+    def set_holder_pose(self, T_base_holder) -> None:
+        """Place the (static) Holder body: 4x4 base_link <- Holder, e.g. turned with the camera pitch."""
+        b = self.model.body("Holder").id
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, np.ascontiguousarray(T_base_holder[:3, :3], float).flatten())
+        self.model.body_pos[b] = T_base_holder[:3, 3]
+        self.model.body_quat[b] = q
+        mujoco.mj_forward(self.model, self.data)
 
     # ------------------------------------------------------------------ state
     def q(self) -> dict:

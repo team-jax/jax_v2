@@ -30,6 +30,7 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import PoseStamped
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -40,7 +41,8 @@ from jax_common.joints import JointTable, default_table_path
 from jax_interfaces.srv import SimFault, SimReset
 from jax_sim import can_feeder
 from jax_sim.ak45_emu import Ak45Emulator
-from jax_sim.camera import CX, CY, FX, FY, HEIGHT, WIDTH, SimCamera, optical_pose_world
+from jax_sim.camera import (CX, CY, FX, FY, HEIGHT, OPTICAL_FRAME, WIDTH, XACRO_ARGS, SimCamera, model_frames,
+                            world_pose, xacro_mappings)
 from jax_sim.cube import sample_cube
 from jax_sim.stm_emu import StmEmulator
 from jax_sim.world import TIMESTEP, World, WorldParams
@@ -67,6 +69,15 @@ class SimNode(Node):
         truth_hz = float(p("truth_hz", 30.0).value)
         joints_file = p("joints_file", "").value or default_table_path()
         random_cube = bool(p("random_cube", True).value)
+        # camera mount (jax.urdf.xacro arguments, XACRO_ARGS); unset = the model's defaults (the custom
+        # placeholder pose: holder geometry at 65 deg, raised 0.16 m).
+        # Give robot_state_publisher the same.
+        cam_args = {}
+        for name in XACRO_ARGS:
+            v = p(name, "", ParameterDescriptor(dynamic_typing=True)).value
+            if v not in ("", None):
+                cam_args[name] = v
+        cam_args = xacro_mappings(cam_args)
 
         # one simulator per CAN interface (same idea as can_node's lock)
         self._lock_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -79,10 +90,15 @@ class SimNode(Node):
         self.table = JointTable.load(joints_file)
         self.rng = np.random.default_rng(seed)
         self.mask = np.load(os.path.join(get_package_share_directory("jax_sim"), "deploy", "reach_mask_v65.npz"))
-        self.world = World.build(os.path.join(share, "robot_v3"), self.table, WorldParams())
+        try:                                    # camera + the holder turned with it
+            frames = model_frames(os.path.join(share, "urdf", "jax.urdf.xacro"), cam_args)
+        except Exception as e:                  # bad mount arguments, moving camera parent
+            raise RuntimeError(f"camera mount {cam_args or '(defaults)'}: {e}")
+        self.world = World.build(os.path.join(share, "robot_v3"), self.table, WorldParams(),
+                                 holder_pose=frames["Holder"])
         self.ak45 = Ak45Emulator(self.table, self._new_offsets(), hold_timeout_s=hold)
         self.stm = StmEmulator(self.table)
-        self.camera = SimCamera(self.world, *optical_pose_world(os.path.join(share, "urdf", "jax.urdf.xacro")))
+        self.camera = SimCamera(self.world, *world_pose(frames[OPTICAL_FRAME]))
         try:
             self.bus = can.Bus(interface="socketcan", channel=self.iface, can_filters=RX_FILTERS)
         except (OSError, can.CanError) as e:
@@ -135,7 +151,9 @@ class SimNode(Node):
         for t in self.threads:
             t.start()
         self.get_logger().info(f"sim_node on {self.iface}: AK45 power-on offsets "
-                               + ", ".join(f"{i}: {o:.1f} deg" for i, o in self.ak45.offsets_deg.items()))
+                               + ", ".join(f"{i}: {o:.1f} deg" for i, o in self.ak45.offsets_deg.items())
+                               + "; camera mount " + (", ".join(f"{k} {v}" for k, v in cam_args.items())
+                                                      or "xacro defaults"))
 
     # --------------------------------------------------------------- helpers
     def _new_offsets(self):

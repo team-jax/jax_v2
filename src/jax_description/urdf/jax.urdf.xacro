@@ -1,17 +1,76 @@
 <?xml version="1.0"?>
-<!-- JAX robot model: robot_v3 (URDF_1109, task URDF, unchanged) + Intel RealSense D435.
+<!-- JAX robot model: robot_v3 (URDF_1109, task URDF) + Intel RealSense D455.
      The camera pose lives here and only here (docs/ARCHITECTURE.md §5.3): the simulator,
-     vision_node (via TF) and RViz all read it from this model. -->
+     vision_node (via TF) and RViz all read it from this model.
+     Deviation from robot_v3 (meshes unchanged): with camera_mount holder the fixed joint base_link_to_holder turns
+     about the holder's pivot axis with the camera pitch (gen_body_xacro.py), so the bracket is drawn where the camera
+     sits. The holder mesh is one piece, so its clamp on the stand turns too; on the real bracket only the arm and
+     plate turn. Above 45 deg the drawn clamp therefore cuts into the stand's top bar (55-75 deg: 19-40 mm; none at
+     35; drawing only, scripts/camera_coverage.py reports it). -->
 <robot name="jax" xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:include filename="$(find jax_description)/urdf/jax_v3_body.xacro"/>
-  <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro"/>
+  <!-- Camera mount (user, 2026-11-27). Pass the same values to every reader of this model that does not run with the
+       defaults: robot_state_publisher (xacro mappings) and sim_node (parameters of the same names).
+       camera_mount custom (default): the D455 macro origin (its bottom screw face: x forward, y left, z up) is placed
+         at camera_xyz / camera_rpy in link camera_parent, like any sensor_d455 origin; camera_pitch_deg is ignored
+         and the holder stays as robot_v3 exports it.
+         The DEFAULT pose is a PLACEHOLDER for the robot's head, whose URDF does not exist yet; when it does, set
+         camera_parent / camera_xyz / camera_rpy to the head mount. The placeholder is the holder geometry at pitch
+         65 deg with the pivot raised 0.16 m straight up: the best of the coverage sweep, all 164 reach cells at all
+         7 cube yaws (scripts/camera_coverage.py). It equals camera_mount holder, camera_pitch_deg 65, plus 0.16 m in
+         base z: origin (0.005, -0.1059648, 1.343737), rpy (0, 65 deg, -90 deg). The drawn holder stays as exported,
+         so in RViz the camera floats 4-5 cm above the bracket (38 mm to its nearest part); that is expected.
+         A parent on a moving joint works for TF (robot_state_publisher); the simulator refuses it (fixed camera).
+       camera_mount holder: the physical stand holder, which only tilts (no height, no yaw).
+         camera_pitch_deg (default 45 = the plate as robot_v3 exports it): optical axis below horizontal, turning
+         about the holder's pivot. -->
+  <xacro:arg name="camera_mount" default="custom"/>
+  <xacro:arg name="camera_pitch_deg" default="45"/>
+  <xacro:arg name="camera_parent" default="base_link"/>
+  <xacro:arg name="camera_xyz" default="0.005 -0.1059648 1.343737"/>
+  <xacro:arg name="camera_rpy" default="0 1.13446401 -1.57079633"/>
+  <xacro:property name="camera_mount" value="$(arg camera_mount)"/>
+  <xacro:property name="on_holder" value="${camera_mount == 'holder'}"/>
+  <xacro:unless value="${camera_mount in ['holder', 'custom']}">
+    <link name="${camera_mount_must_be_holder_or_custom}"/>
+  </xacro:unless>
 
-  <!-- PROVISIONAL camera pose (docs/TODO.md #3): mount point of CAMERA.md (doc world
-       (0, 0.1277, 1.2005) = base_link (-0.1177, 0, 1.2055)); pitch 54.4 deg down, yaw -111.7 deg,
-       chosen so the whole cube range (every corner of every cube position) is inside the D435
-       848x480 image with >= 33 px margin. The optical axis meets the table-cube plane (z 0.76) at
-       doc world (-0.319, 0.220, 0.76) = base_link (-0.210, -0.319, 0.765). Replace with the measured pose. -->
-  <xacro:sensor_d435 parent="base_link" name="camera" use_nominal_extrinsics="true">
-    <origin xyz="-0.1177 0 1.2055" rpy="0 0.9500 -1.9500"/>
-  </xacro:sensor_d435>
+  <!-- Holder (robot_v3 link "Holder", the bracket on the stand's top bar at its centre, facing the table):
+       a tilting arm on a pivot whose axis runs along base x through base (y -0.089, z 1.262) (bolt circle of the
+       pivot disc, Holder_1.dae), carrying a 66 x 40 mm plate whose front face is 63.8 mm from the pivot axis with
+       two raised pads 4 mm proud of it (67.8 mm). The plate centre (and its 13 mm hole) is at base x 0.005 and
+       3.2 mm below (camera down) the pivot's foot point on the plate. As exported the plate faces the table, 45 deg
+       down; holder_tilt turns the whole Holder link from there.
+       Frame camera_holder_tilt: on the pivot axis, x = plate normal (camera forward), y = base +x, z = camera up.
+       The D455 back (aluminium case, 124 x 26 x 29 mm, macro origin at its bottom screw face) rests on the pads,
+       centred on the plate: back face 10.3 mm behind the macro origin, body centre 14.5 mm above it. -->
+  <xacro:property name="holder_pivot_y" value="-0.0890"/>
+  <xacro:property name="holder_pivot_z" value="1.2620"/>
+  <xacro:property name="holder_plate_x" value="0.0050"/>
+  <xacro:property name="holder_pad_face" value="0.0678"/>
+  <xacro:property name="holder_plate_up" value="-0.0032"/>
+  <xacro:property name="holder_tilt" value="${radians($(arg camera_pitch_deg) - 45) if on_holder else 0.0}"/>
+  <xacro:property name="d455_back_behind_origin" value="0.0103"/>
+  <xacro:property name="d455_centre_above_origin" value="0.0145"/>
+
+  <xacro:include filename="$(find jax_description)/urdf/jax_v3_body.xacro"/>
+  <xacro:include filename="$(find realsense2_description)/urdf/_d455.urdf.xacro"/>
+
+  <xacro:if value="${on_holder}">
+    <link name="camera_holder_tilt"/>
+    <joint name="camera_holder_tilt_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="camera_holder_tilt"/>
+      <origin xyz="${holder_plate_x} ${holder_pivot_y} ${holder_pivot_z}"
+              rpy="0 ${radians($(arg camera_pitch_deg))} ${-pi / 2}"/>
+    </joint>
+    <xacro:sensor_d455 parent="camera_holder_tilt" name="camera" use_nominal_extrinsics="true">
+      <origin xyz="${holder_pad_face + d455_back_behind_origin} 0 ${holder_plate_up - d455_centre_above_origin}"
+              rpy="0 0 0"/>
+    </xacro:sensor_d455>
+  </xacro:if>
+  <xacro:unless value="${on_holder}">
+    <xacro:sensor_d455 parent="$(arg camera_parent)" name="camera" use_nominal_extrinsics="true">
+      <origin xyz="$(arg camera_xyz)" rpy="$(arg camera_rpy)"/>
+    </xacro:sensor_d455>
+  </xacro:unless>
 </robot>

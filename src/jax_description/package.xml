@@ -3,7 +3,7 @@
 <package format="3">
   <name>jax_description</name>
   <version>0.1.0</version>
-  <description>Robot model: robot_v3 (URDF_1109, unchanged) + RealSense D435 camera link</description>
+  <description>Robot model: robot_v3 (URDF_1109, unchanged) + RealSense D455 on the stand holder</description>
   <maintainer email="noreply@example.com">jax</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
