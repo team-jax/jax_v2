@@ -4,8 +4,11 @@
 - RealSense-like topics /camera/camera/... rendered from the jax_description camera pose.
 - Ground truth only on /sim/truth/* (the stack must not use it); /sim/reset, /sim/fault.
 Runs in wall-clock real time (the stack uses wall time). Threads: physics (0.002 s steps,
-catch-up capped), CAN (receive + 50 Hz feedback + 10 Hz pressure by wall clock); rendering,
-truth, status and the optional viewer run on the ROS executor (main thread, owns the GL context).
+catch-up capped; after every step it hands the AK45 feedback / STM pressure frames to can_feeder),
+CAN receive (commands); rendering, truth, status and the optional viewer run on the ROS executor
+(main thread, owns the GL context). The frames go out from can_feeder, a separate process on its own
+50 Hz / 10 Hz wall-clock schedule: nothing in this process (GIL held by a blocked DDS publish, the
+world lock held by a reset or a physics catch-up) can delay them.
 """
 import os
 
@@ -16,6 +19,7 @@ os.environ["MUJOCO_GL"] = "egl"
 
 import math  # noqa: E402
 import socket  # noqa: E402
+import subprocess
 import sys
 import threading
 import time
@@ -34,17 +38,21 @@ from std_msgs.msg import Float64MultiArray
 
 from jax_common.joints import JointTable, default_table_path
 from jax_interfaces.srv import SimFault, SimReset
+from jax_sim import can_feeder
 from jax_sim.ak45_emu import Ak45Emulator
 from jax_sim.camera import CX, CY, FX, FY, HEIGHT, WIDTH, SimCamera, optical_pose_world
 from jax_sim.cube import sample_cube
 from jax_sim.stm_emu import StmEmulator
 from jax_sim.world import TIMESTEP, World, WorldParams
 
-FEEDBACK_PERIOD = 0.02          # AK45 feedback 50 Hz
-PRESSURE_PERIOD = 0.1           # STM pressure frame every 100 ms
 BOOT_S = 0.5                    # AK45 feedback silent after a power cycle
 MAX_CATCH_UP = 50               # physics steps per wake-up before giving up on real time
 SETTLE_S = 3.0                  # let the limp arm come to rest at start and after a reset
+PRESSURE_EVERY = 5              # physics steps between pad-force (pressure) samples: 10 ms, sent every 100 ms
+# only what the emulators act on: AK45 position commands (extended 0x4xx) and STM servo commands (standard 0x005);
+# can_feeder's own frames are not looped back into this socket
+RX_FILTERS = [{"can_id": 0x400, "can_mask": 0x1FFFFF00, "extended": True},
+              {"can_id": 0x005, "can_mask": 0x7FF, "extended": False}]
 
 
 class SimNode(Node):
@@ -76,7 +84,7 @@ class SimNode(Node):
         self.stm = StmEmulator(self.table)
         self.camera = SimCamera(self.world, *optical_pose_world(os.path.join(share, "urdf", "jax.urdf.xacro")))
         try:
-            self.bus = can.Bus(interface="socketcan", channel=self.iface)
+            self.bus = can.Bus(interface="socketcan", channel=self.iface, can_filters=RX_FILTERS)
         except (OSError, can.CanError) as e:
             raise RuntimeError(f"cannot open {self.iface}: {e}")
 
@@ -85,9 +93,12 @@ class SimNode(Node):
         self.boot_until = {i: time.monotonic() + BOOT_S for i in (1, 2, 3, 4)}   # per AK45
         self.sim_time = 0.0
         self.rtf = 1.0
+        self._steps = 0
+        self._pressure = None
         if random_cube:
             self._place_random_cube()
         self._power_on_pose()
+        self._start_feeder()
 
         rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.pub_color = self.create_publisher(Image, "/camera/camera/color/image_raw", qos_profile_sensor_data)
@@ -140,6 +151,29 @@ class SimNode(Node):
         self.world.set_targets(t)
         self.world.settle(SETTLE_S)
 
+    def _start_feeder(self):
+        r, self._feed_w = os.pipe()
+        os.set_blocking(self._feed_w, False)
+        self._push_frames()                     # the first record waits in the pipe for the feeder
+        self.feeder = subprocess.Popen([sys.executable, "-m", "jax_sim.can_feeder", self.iface, str(r)],
+                                       pass_fds=(r,), stdin=subprocess.DEVNULL)
+        os.close(r)
+
+    def _push_frames(self, pressure=True):
+        """Hand the frames as of now to can_feeder (call with the world lock held, or before the threads run).
+        Booting motors carry their boot deadline; a silenced motor has no frame."""
+        if pressure or self._pressure is None:
+            self._pressure = self.stm.pressure_frame(self.world.pad_forces())
+        frames = self.ak45.feedback_frames(self.world.q(), self.world.qd(), self.world.tau())
+        rec = can_feeder.pack([(arb, ext, data, self.boot_until[arb & 0xFF]) for arb, ext, data in frames],
+                              self._pressure)
+        try:
+            os.write(self._feed_w, rec)
+        except BlockingIOError:                 # feeder behind: it takes a newer record
+            pass
+        except OSError as e:                    # BrokenPipeError: the feeder died, the bus goes quiet
+            self.get_logger().error(f"can_feeder gone, no CAN feedback: {e!r}", throttle_duration_sec=5.0)
+
     def _apply_targets(self, now):
         self.ak45.step(TIMESTEP, now, self.world.q())
         t = self.ak45.targets()
@@ -159,10 +193,12 @@ class SimNode(Node):
                 steps = due - MAX_CATCH_UP
             try:
                 for _ in range(max(0, n)):
-                    with self.mu:                       # per step: never block CAN for long
+                    with self.mu:                       # per step: never block CAN receive for long
                         self._apply_targets(now)
                         self.world.step()
                         self.sim_time += TIMESTEP
+                        self._steps += 1
+                        self._push_frames(pressure=self._steps % PRESSURE_EVERY == 0)
             except Exception as e:                      # keep the simulator alive, say why
                 self.get_logger().error(f"physics step failed: {e!r}", throttle_duration_sec=5.0)
             steps += max(0, n)
@@ -172,17 +208,15 @@ class SimNode(Node):
             time.sleep(max(0.0, start_wall + (steps + 1) * TIMESTEP - time.monotonic()))
 
     def _can_loop(self):
-        next_fb = time.monotonic()
-        next_pr = next_fb
         while self.running:
             try:
-                next_fb, next_pr = self._can_once(next_fb, next_pr)
+                self._can_once()
             except Exception as e:                      # a bad frame/fault must not kill the bus
                 self.get_logger().error(f"CAN loop: {e!r}", throttle_duration_sec=5.0)
                 time.sleep(0.01)
 
-    def _can_once(self, next_fb, next_pr):
-        msg = self.bus.recv(timeout=0.002)
+    def _can_once(self):
+        msg = self.bus.recv(timeout=0.1)
         now = time.monotonic()
         if msg is not None and not msg.is_error_frame:
             with self.mu:
@@ -190,22 +224,6 @@ class SimNode(Node):
                 if not (msg.is_extended_id and booting):       # a booting AK45 ignores commands
                     self.ak45.on_frame(msg.arbitration_id, msg.is_extended_id, bytes(msg.data), now)
                 self.stm.on_frame(msg.arbitration_id, msg.is_extended_id, bytes(msg.data))
-        out = []
-        if now >= next_fb:
-            next_fb = max(next_fb + FEEDBACK_PERIOD, now - FEEDBACK_PERIOD)
-            with self.mu:
-                frames = self.ak45.feedback_frames(self.world.q(), self.world.qd(), self.world.tau())
-            out += [f for f in frames if self.boot_until[f[0] & 0xFF] <= now]   # silent while booting
-        if now >= next_pr:
-            next_pr = max(next_pr + PRESSURE_PERIOD, now - PRESSURE_PERIOD)
-            with self.mu:
-                out.append(self.stm.pressure_frame(self.world.pad_forces()))
-        for arb, ext, data in out:
-            try:
-                self.bus.send(can.Message(arbitration_id=arb, is_extended_id=ext, data=data))
-            except can.CanError as e:
-                self.get_logger().warn(f"CAN send failed: {e}", throttle_duration_sec=5.0)
-        return next_fb, next_pr
 
     # --------------------------------------------------------------- ROS timers
     def _image(self, stamp, arr, encoding, step):
@@ -289,11 +307,13 @@ class SimNode(Node):
                 self.ak45.power_cycle(i, off)
             self.stm = StmEmulator(self.table)
             self.boot_until = {i: time.monotonic() + BOOT_S for i in (1, 2, 3, 4)}
+            self._push_frames()                 # boot silence starts now, not after the settling below
             if req.random_cube:
                 self._place_random_cube()
             else:
                 self.world.place_cube(req.x, req.y, math.radians(req.yaw_deg))
             self._power_on_pose()
+            self._push_frames()
             res.ak45_offset_deg = [self.ak45.offsets_deg[i] for i in (1, 2, 3, 4)]
         res.success, res.message = True, "robot power-cycled, cube placed"
         self.get_logger().info("reset: offsets " + ", ".join(f"{o:.1f}" for o in res.ak45_offset_deg))
@@ -313,6 +333,7 @@ class SimNode(Node):
             except ValueError as e:
                 res.success, res.message = False, str(e)
                 return res
+            self._push_frames(pressure=False)
         res.success, res.message = True, f"motor {req.motor_id}: {req.kind}"
         return res
 
@@ -320,6 +341,12 @@ class SimNode(Node):
         self.running = False
         for t in self.threads:
             t.join(timeout=1.0)
+        os.close(self._feed_w)                  # the feeder stops when the pipe closes
+        try:
+            self.feeder.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            self.feeder.kill()
+            self.feeder.wait()
         self.bus.shutdown()
         if self.viewer is not None:
             self.viewer.close()

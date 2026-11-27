@@ -4,6 +4,7 @@ import os
 import signal
 import struct
 import subprocess
+import sys
 import threading
 import time
 
@@ -333,3 +334,50 @@ def test_reset_clears_faults(stack, ros):
     time.sleep(1.5)
     fb = ros.msgs["feedback"][-1]
     assert fb.age_s[1] < 0.1, list(fb.age_s)
+
+
+# ---------------------------------------------------------------- feedback independent of the ROS side
+IMAGE_SUBSCRIBER = """
+import sys, time, rclpy
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image
+rclpy.init()
+n = rclpy.create_node("image_subscriber_" + sys.argv[1])
+for t in ("/camera/camera/color/image_raw", "/camera/camera/aligned_depth_to_color/image_raw"):
+    n.create_subscription(Image, t, lambda m: None, qos_profile_sensor_data)
+n.create_subscription(CameraInfo, "/camera/camera/color/camera_info", lambda m: None, qos_profile_sensor_data)
+end = time.monotonic() + float(sys.argv[2])
+while time.monotonic() < end:
+    rclpy.spin_once(n, timeout_sec=0.05)
+"""
+
+
+def test_feedback_steady_while_image_subscribers_join(ros):
+    """A starting stack (vision_node, init_service, ...) subscribes to the camera while its processes are still
+    busy starting. With the simulator on a few cores that stalled the image publish inside DDS for ~0.3 s (rclpy
+    holds the GIL there), and with it every thread of the simulator: the AK45 feedback stopped, so can_node blocked
+    the motors (> 200 ms) and /init refused (> 100 ms). The feedback must keep its 50 Hz meanwhile."""
+    cpus = ",".join(str(c) for c in sorted(os.sched_getaffinity(0))[:4])
+    ros.clear()
+    sim = start(["taskset", "-c", cpus, SIM, "--ros-args", "-p", f"can_interface:={IFACE}"])
+    subs, stamps = [], []
+    try:
+        assert ros.wait(lambda: len(ros.msgs["color"]) > 0, 30.0), "no camera images"
+        with can.Bus(interface="socketcan", channel=IFACE) as b:
+            t0 = time.monotonic()
+            next_join = t0 + 0.5
+            while time.monotonic() - t0 < 15.0:
+                if time.monotonic() >= next_join:          # a stack's worth of processes starting at once
+                    subs += [subprocess.Popen(["taskset", "-c", cpus, sys.executable, "-c", IMAGE_SUBSCRIBER,
+                                               str(len(subs) + k), "2.0"]) for k in range(12)]
+                    next_join += 2.5
+                m = b.recv(0.05)
+                if m is not None and m.is_extended_id and m.arbitration_id == 0x2901:
+                    stamps.append(m.timestamp)             # kernel receive time: our own delays do not count
+    finally:
+        for p in subs:
+            p.kill()
+            p.wait()
+        stop(sim)
+    gaps = sorted((b - a for a, b in zip(stamps, stamps[1:])), reverse=True)
+    assert len(stamps) >= 675 and gaps[0] < 0.1, (len(stamps), [round(g * 1000) for g in gaps[:5]])

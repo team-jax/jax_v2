@@ -1,8 +1,8 @@
 """init_service: /init (docs/ARCHITECTURE.md §5.4, plan 3).
 
 Order: CAN status -> AK45 feedback window (healthy, still) -> table height (camera depth + TF) ->
-presets (kept if the motor did not reboot, else measured) -> set_preset x3 -> /can/arm ->
-AK45 hold at the current pose -> servos to the start pose (0 rad).
+presets (kept if the motor did not reboot, else measured) -> device nodes connected to can_node ->
+set_preset x3 -> /can/arm -> AK45 hold at the current pose -> servos to the start pose (0 rad).
 Nothing changes if a check before arming fails; a failure after arming triggers /can/estop.
 """
 import math
@@ -32,6 +32,8 @@ TABLE_D_TOL_M = 0.010
 WINDOW_S = 1.0
 SERVICE_TIMEOUT_S = 5.0
 RESULT_TIMEOUT_S = 2.0
+PROBE_TIMEOUT_S = 0.5
+DEVICES = ("ak45", "finger", "servo")
 DEPTH_TIMEOUT_S = 2.0
 DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
 INFO_TOPIC = "/camera/camera/color/camera_info"
@@ -134,6 +136,44 @@ class InitService(Node):
         if not r.accepted or sorted(r.sent_id) != sorted(expect_ids):
             raise InitError(f"{dev} command not sent: accepted={r.accepted} sent={list(r.sent_id)} {r.reason}")
 
+    def _probe(self, dev):
+        """Reason of the device node's answer to an empty command, or None without an answer. An empty command
+        has no side effect: the node checks its link to can_node first ('not connected' until DDS has matched
+        them), then rejects the command itself. The answer also proves our command/result topics are matched."""
+        pub = self.pubs[dev]
+        if pub.get_subscription_count() == 0:
+            return None
+        m = JointState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        pub.publish(m)
+        key = (m.header.stamp.sec, m.header.stamp.nanosec)
+        end = time.monotonic() + PROBE_TIMEOUT_S
+        while time.monotonic() < end:
+            for r in list(self.results[dev]):
+                if (r.header.stamp.sec, r.header.stamp.nanosec) == key:
+                    return r.reason
+            time.sleep(0.01)
+        return None
+
+    def _wait_devices_connected(self):
+        """Before anything changes: every device node must reach can_node, or it would reject init's commands
+        after /can/arm (the device nodes are discovered separately from can_node, e.g. right after a launch)."""
+        end = time.monotonic() + SERVICE_TIMEOUT_S
+        missing = {d: "no answer (not running?)" for d in DEVICES}        # device -> why not yet
+        while True:
+            for dev in list(missing):
+                reason = self._probe(dev)
+                if reason is not None and "not connected" not in reason:
+                    del missing[dev]
+                else:
+                    missing[dev] = reason or "no answer (not running?)"
+            if not missing:
+                return
+            if time.monotonic() >= end:
+                raise InitError(f"device nodes not connected after {SERVICE_TIMEOUT_S:.0f} s (nothing changed): "
+                                + "; ".join(f"{d}_node: {why}" for d, why in missing.items()))
+            time.sleep(0.1)
+
     def _blocks(self):
         return effective_blocks({v.key: v.value for v in self.status.values})
 
@@ -192,6 +232,7 @@ class InitService(Node):
             presets, new, why2 = plan_presets(self._blocks(), self.presets, measured)
             if presets is None:
                 raise InitError(why2)
+            self._wait_devices_connected()
             # 6-7. presets, arm
             self._call("ak45", SetPreset.Request(preset_deg=presets))
             self._call("finger", SetPreset.Request(preset_deg=[]))

@@ -35,8 +35,9 @@ class Ros:
         rclpy.init()
         self.node = rclpy.create_node("test_init_client")
         rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
-        self.msgs = {"status": [], "truth": [], "feedback": [], "result": []}
+        self.msgs = {"status": [], "truth": [], "feedback": [], "result": [], "can": []}
         self.node.create_subscription(DiagnosticArray, "/sim/status", self.msgs["status"].append, rel)
+        self.node.create_subscription(DiagnosticArray, "/can/status", self.msgs["can"].append, rel)
         self.node.create_subscription(JointState, "/sim/truth/joint_states", self.msgs["truth"].append, rel)
         self.node.create_subscription(Ak45Feedback, "/can/ak45/feedback", self.msgs["feedback"].append,
                                       qos_profile_sensor_data)
@@ -94,21 +95,48 @@ def stop(p):
             p.wait()
 
 
-@pytest.fixture
-def stack(ros):
+def start_devices(procs, device_args=None):
+    """ak45/finger/servo nodes; device_args: node -> extra argv."""
+    for n in ("ak45_node", "finger_node", "servo_node"):
+        procs.append(subprocess.Popen([exe("jax_devices", n)] + list((device_args or {}).get(n, []))))
+
+
+def start_stack(ros, device_args=None, devices=True):
+    """Simulator first (up and publishing), then the stack processes all at once."""
     for v in ros.msgs.values():
         v.clear()
     procs = [subprocess.Popen([exe("jax_sim", "sim_node"), "--ros-args", "-p", "seed:=1", "-p", f"can_interface:={IFACE}"])]
-    assert ros.wait(lambda: len(ros.msgs["status"]) > 0, 20.0)
-    procs.append(subprocess.Popen([exe("jax_can", "can_node"), "--ros-args", "-p", f"can_interface:={IFACE}"]))
-    for n in ("ak45_node", "finger_node", "servo_node"):
-        procs.append(subprocess.Popen([exe("jax_devices", n)]))
-    procs.append(subprocess.Popen(["ros2", "launch", "jax_description", "description.launch.py"]))
-    procs.append(subprocess.Popen([exe("jax_robot", "init_service")]))
-    assert ros.wait(lambda: len(ros.msgs["feedback"]) > 0, 10.0)
-    yield procs
+    try:
+        assert ros.wait(lambda: len(ros.msgs["status"]) > 0, 20.0)
+        procs.append(subprocess.Popen([exe("jax_can", "can_node"), "--ros-args", "-p", f"can_interface:={IFACE}"]))
+        if devices:
+            start_devices(procs, device_args)
+        procs.append(subprocess.Popen(["ros2", "launch", "jax_description", "description.launch.py"]))
+        procs.append(subprocess.Popen([exe("jax_robot", "init_service")]))
+    except BaseException:
+        stop_all(procs)
+        raise
+    return procs
+
+
+def stop_all(procs):
     for p in reversed(procs):
         stop(p)
+
+
+@pytest.fixture
+def stack(ros):
+    procs = start_stack(ros)
+    assert ros.wait(lambda: len(ros.msgs["feedback"]) > 0, 10.0)
+    yield procs
+    stop_all(procs)
+
+
+def can_armed(ros):
+    """can_node's own answer from a fresh /can/status (2 Hz)."""
+    ros.msgs["can"].clear()
+    assert ros.wait(lambda: len(ros.msgs["can"]) > 0, 5.0), "no /can/status"
+    return {v.key: v.value for v in ros.msgs["can"][-1].status[0].values}["armed"] == "true"
 
 
 def init(ros, skip=False):
@@ -225,3 +253,52 @@ def test_concurrent_init_rejected(stack, ros):
     r1, r2 = f1.result(), f2.result()
     assert r1.success, r1.message
     assert not r2.success and "already running" in r2.message, r2.message
+
+
+# ---------------------------------------------------------------- device nodes still discovering can_node
+def ak45_result(ros, deg):
+    """Send an elbow command to ak45_node and return its CommandResult."""
+    assert ros.wait(lambda: ros.ak45.get_subscription_count() > 0, 5.0)
+    m = JointState()
+    m.header.stamp = ros.node.get_clock().now().to_msg()
+    m.name, m.position = [ELBOW], [math.radians(deg)]
+    ros.ak45.publish(m)
+    key = (m.header.stamp.sec, m.header.stamp.nanosec)
+    found = []
+    assert ros.wait(lambda: bool(found.extend(r for r in list(ros.msgs["result"])
+                                              if (r.header.stamp.sec, r.header.stamp.nanosec) == key) or found), 2.0)
+    return found[0]
+
+
+def test_init_right_after_start_succeeds_or_refuses_before_arming(ros):
+    """/init called as soon as the stack is launched, before anything was discovered; the device nodes (Python,
+    slow to start) come up last. Before: a device node could still be discovering can_node after /can/arm and
+    rejected init's hold command with 'can_node not connected' (init failed after arming)."""
+    procs = start_stack(ros, devices=False)
+    try:
+        c = ros.node.create_client(Init, "/init")
+        assert c.wait_for_service(timeout_sec=15.0)
+        f = c.call_async(Init.Request(skip_table_check=True))
+        start_devices(procs)
+        assert ros.wait(f.done, 30.0), "/init reply"
+        r = f.result()
+        armed = can_armed(ros)
+        assert r.success or not armed, f"failed after arming: {r.message}"
+        assert armed == r.success, (r.success, armed, r.message)
+    finally:
+        stop_all(procs)
+
+
+def test_init_refused_before_arming_when_a_device_node_never_reaches_can_node(ros):
+    """servo_node's /can/servo/command is remapped away from can_node, so it rejects every command with
+    'can_node not connected'. /init must refuse with that reason before set_preset and /can/arm."""
+    procs = start_stack(ros, {"servo_node": ["--ros-args", "-r", "/can/servo/command:=/can/servo/command_nowhere"]})
+    try:
+        assert ros.wait(lambda: len(ros.msgs["feedback"]) > 0, 10.0)
+        r = init(ros, skip=True)
+        assert not r.success and "servo" in r.message and "not connected" in r.message, r.message
+        assert not can_armed(ros), f"refused only after arming: {r.message}"
+        r2 = ak45_result(ros, 10.0)                       # nothing changed: ak45_node still has no preset
+        assert not r2.accepted and "no preset" in r2.reason, r2.reason
+    finally:
+        stop_all(procs)
