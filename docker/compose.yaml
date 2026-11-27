@@ -5,6 +5,8 @@
 # dev/sim share the host IPC namespace: with host networking Fast DDS picks its shared-memory transport
 #        for peers on the same host, which fails between containers with separate /dev/shm (discovery
 #        works, data never arrives).
+# GPU  : dev/sim/test run with the NVIDIA GPU (host: nvidia-container-toolkit + `nvidia-ctk runtime configure`).
+#        Rendering in software (llvmpipe) took ~12 cores and starved the simulator's 50 Hz CAN feedback.
 # test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0 (headless).
 # Build artifacts live in the jax_build volume (/build), not in the repo.
 services:
@@ -15,6 +17,7 @@ services:
     image: jax:jazzy
     network_mode: host
     ipc: host                     # Fast DDS shared-memory transport between dev and sim containers
+    gpus: all                     # NVIDIA via nvidia-container-toolkit (MuJoCo / RViz rendering)
     volumes:
       - ..:/ws
       - jax_build:/build
@@ -24,12 +27,16 @@ services:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTEST_ADDOPTS=-p no:cacheprovider
       - DISPLAY=${DISPLAY:-:0}
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
+      - __GLX_VENDOR_LIBRARY_NAME=nvidia
     stdin_open: true
     tty: true
   sim:
     image: jax:jazzy
     network_mode: host
     ipc: host                     # see dev
+    gpus: all                     # NVIDIA via nvidia-container-toolkit (MuJoCo / RViz rendering)
     volumes:
       - ..:/ws
       - jax_build:/build
@@ -39,11 +46,15 @@ services:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTEST_ADDOPTS=-p no:cacheprovider
       - DISPLAY=${DISPLAY:-:0}
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
+      - __GLX_VENDOR_LIBRARY_NAME=nvidia
     command: >
       bash -c "scripts/build.sh && source /build/install/setup.bash && cd /tmp &&
                ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"
   test:
     image: jax:jazzy
+    gpus: all                     # NVIDIA via nvidia-container-toolkit (MuJoCo / RViz rendering)
     cap_add:
       - NET_ADMIN
     volumes:
@@ -54,6 +65,7 @@ services:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTEST_ADDOPTS=-p no:cacheprovider
       - ROS_DOMAIN_ID=77          # isolated from dev/sim running on the host network
+      - NVIDIA_DRIVER_CAPABILITIES=all
 
 volumes:
   jax_build:

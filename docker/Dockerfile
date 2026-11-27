@@ -32,5 +32,10 @@ RUN pip install --no-cache-dir --break-system-packages \
         onnxruntime==1.20.1
 # Headless rendering by default; the sim service switches to glfw for the viewer window.
 ENV MUJOCO_GL=egl
+# NVIDIA EGL for MuJoCo / RViz when the container runs with --gpus (nvidia-container-toolkit injects
+# libEGL_nvidia.so.0 but not this glvnd vendor file). Without a GPU glvnd falls back to Mesa.
+RUN mkdir -p /usr/share/glvnd/egl_vendor.d && \
+    printf '{"file_format_version": "1.0.0", "ICD": {"library_path": "libEGL_nvidia.so.0"}}\n' \
+      > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 
 WORKDIR /ws
