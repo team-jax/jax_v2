@@ -146,6 +146,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - 인터페이스가 없거나 **내려가 있으면** 시작하지 않는다(종료 코드 1). 실행 중 링크가 내려가면 `/can/status`가 ERROR(`link-down`).
 > - 단일 실행 보장은 네트워크 네임스페이스 단위의 abstract unix socket(`@jax_can_<iface>`)으로 한다. `/tmp` 잠금 파일은 컨테이너마다 달라 막지 못한다.
 > - 송신 허용 목록(확장 0x401–0x404 길이 4, 표준 0x005 길이 3)을 `SocketCan::send()`가 강제한다.
+> - 수신 스레드는 DDS에 쓰지 않는다(파싱과 상태 갱신만). `/can/pressure_raw`는 별도 스레드가 낸다(§7.1, 2026-11-27).
 
 - **SocketCAN 소켓은 이 프로세스 하나만 연다.** v1과 같이 파일 잠금으로 이중 실행을 막는다.
 - **수신:** 0x2901–0x2904(확장)와 0x006(표준)만 받는다(커널 필터). 나머지는 버린다.
@@ -210,7 +211,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - 잰 최대 오차(시뮬 5자세, 자세마다 1.5 s): 위치 1.44 mm, 각도 0.22°. 기준 ≤ 3 mm, ≤ 1.5°(학습 허용치 ±5 mm, ±3°의 절반, 나머지는 실물 외부 보정 몫).
 > - 무효 규칙(`valid=false`, position 0, confidence 0, 지난 값을 내지 않음): 마커 못 봄(가려짐 포함), 꼭짓점이 화면 가장자리 4 px 안, ID 0 마커가 둘 이상, 마커 안쪽 뎁스가 절반 미만, 되투영한 변이 사양 ±20 % 밖, 마커 중심이 책상 윗면 + 25 mm 아래 또는 + 0.30 m 위(가짜 마커·바닥 반사), 큐브 중심이 놓는 범위(README 10) + 5 cm 밖, 기울기 13° 초과(손 안에서 기운 큐브는 위치가 25 mm·sin(기울기)만큼 틀어짐), camera_info 또는 TF 없음. 컬러와 뎁스 짝(stamp, slop 20 ms)마다 하나를 내고, `header.stamp`는 컬러 stamp다. `confidence`는 마커 안쪽에서 뎁스가 있는 픽셀 비율이다(확률 아님).
 > - 실행: `ros2 launch jax_vision vision.launch.py`(bringup 연결은 합칠 때). 실물 RealSense 드라이버는 `align_depth.enable:=true`가 필요하다(정렬 뎁스 토픽이 없으면 `/vision/cube`도 없다). 렌즈 왜곡은 무시하고 K만 쓴다(`camera_info.d`가 0이 아니면 한 번 경고).
-> - 전송 주의: 848×480 영상(1.2 MB)은 Fast DDS 기본 공유 메모리 세그먼트(512 KB)보다 커서 UDP로 가고, 호스트가 바쁘면 best-effort 프레임이 무더기로 빠진다(부하 25에서 100장 중 40장 도착). 시험은 `src/jax_vision/test/fastdds_shm.xml`(16 MB 세그먼트)로 막았다. 실물/시뮬 스택에도 같은 설정이 필요한지는 아직 정하지 않았다.
+> - 전송 주의: 848×480 영상(1.2 MB)은 Fast DDS 기본 공유 메모리 세그먼트(512 KB)보다 커서 UDP로 가고, 호스트가 바쁘면 best-effort 프레임이 무더기로 빠진다(부하 25에서 100장 중 40장 도착). 시험은 `src/jax_vision/test/fastdds_shm.xml`(16 MB 세그먼트)로 막았다. 스택에서는 영상 길(카메라 → vision_node)만 `docker/fastdds_shm.xml`을 쓰고 나머지는 UDP다(§7.1).
 
 - 입력: RealSense 컬러 + 정렬된 뎁스.
 - 처리: 책상 위 50 mm 큐브를 검출하고 3D 중심과 세로축 각도를 구한다. 카메라 → 로봇 좌표 외부 보정값은 파라미터로 받는다.
@@ -400,6 +401,24 @@ docs/ARCHITECTURE.md
     ros2 action send_goal --feedback /robot/grasp jax_interfaces/action/Grasp '{cube_source: sim_truth}'
     ```
     카메라로 잡으려면 `cube_source: vision`(vision_node 필요), 카메라 없이 기준 위치에 놓았으면 `'{cube_source: manual, dx_m: 0.0, dy_m: 0.0, yaw_deg: 0.0}'`. 취소는 `send_goal` 창에서 Ctrl-C. 다시 잡으려면 팔을 늘어뜨리고(`/sim/reset` 또는 실물에서 사람 손) `/init`부터.
+
+### 7.1 DDS 전송 (Fast DDS 2.14) [결정 2026-11-27]
+
+- **기본은 UDPv4만 쓴다**(`docker/fastdds_udp.xml`, compose의 `FASTRTPS_DEFAULT_PROFILES_FILE`, dev·test 컨테이너).
+- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 나중에 RealSense 드라이버)과 받는 쪽(vision_node). vision_node는 `jax_vision/launch/vision.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
+- 시험 컨테이너도 기본은 UDP다. 영상 시험(`jax_vision/test`)은 파일마다 SHM 프로필을 정한다.
+- 이유(데모 2026-11-27, 호스트 네트워크 + ipc host):
+  - 새 참가자가 들어올 때(join storm) `can_node`가 DDS 안에서 330–400 ms 멈췄다. 그동안 `/can/ak45/feedback`(타이머)과 `/can/pressure_raw`가 함께 끊겼고, 커널 CAN 기록에서는 버스가 멀쩡했다. 무장 중이면 NoFeedback → NeedsRearm이 된다(잡기 거부 "AK45 1-4 NeedsRearm"). 같은 때 ak45_node도 `__rmw_publish → … → RTPSWriter::send_nts → pthread_mutex_lock`에서 400 ms 멈췄다(py-spy).
+  - 원인(Fast DDS 2.14.7 소스): 쓰기마다 참가자 전체 송신 뮤텍스(`RTPSParticipantImpl::sendSync`의 `m_send_resources_mutex_`, 이 빌드는 시간 제한 없음)를 잡는다. SHM 전송은 다른 참가자의 포트를 처음 열 때 `Port::healthy_check()`를 하는데, 그 포트의 대기 중인 리스너가 방금 감시 스레드에게 확인된 상태면 `port_wait_timeout = 1000/3 = 333 ms`를 잔다. 그동안 그 프로세스의 모든 쓰기가 멈춘다.
+  - 저장소 storm(8회 × 짧게 사는 rclpy 노드 4개, 2.5 s 간격) 결과: SHM+UDP 프로필 `/can/ak45/feedback` 최대 간격 346·329 ms, `/can/pressure_raw` 399 ms → UDP만 38·38 ms, 압력은 보통의 10 Hz 간격. 잡기 9번씩도 같은 모양.
+  - 시험 컨테이너 안(자체 네트워크·/dev/shm): storm만 돌리면 SHM으로도 멈추지 않았다(최대 21–29 ms, 9가지 변형, can_node에 333 ms 잠 없음). finger_node와 명령(4 Hz)을 함께 돌리면 옛 기본값에서 `/can/ak45/feedback` 간격 348 ms, `/can/pressure_raw` 지연 249 ms, 명령→결과 299 ms였다. 재현이 타이밍에 달렸으므로 수신 스레드 시험은 고장을 주입한다(아래).
+  - `test_grasp_vcan.py`(시험 컨테이너, 13개, 3번씩): 옛 기본값(fce144d)에서 3·5·5개 실패, 거의 모두 "finger pressure stale 0.54–1.62 s"(DDS 멈춤). 바꾼 뒤 5·0·5개 실패, 멈춤 증상은 없고 "no result"(40 s 안에 체인이 끝나지 않음) 9개와 노드 강제 종료 후 abort 0.64 s > 0.6 s 1개. "no result"는 robot_service의 60 Hz 틱이 실제로 12–19 Hz로 돈 것이다(체인 시간/벽시계 0.2–0.3). py-spy: 표본의 65–69 %가 rclpy MultiThreadedExecutor의 wait set 재구성, `_tick`은 7 %. 같은 컨테이너에서 SHM으로 돌려도 0.29로 같았다(UDP 0.31) → 전송과 무관한 robot_service 문제.
+- **컨테이너 시작 때 `fastdds shm clean`**(dev·sim은 `docker/entrypoint.sh`, 시험은 `scripts/test.sh`): 죽은 컨테이너가 남긴 SHM 파일 때문에 새 참가자가 `SharedMemTransport::OpenInputChannel`에서 영원히 멈췄다(init_service가 `Node.__init__`를 못 넘음). 이 명령은 주인이 없는 파일만 지운다.
+- **`can_node`의 수신 스레드는 발행하지 않는다**: 0x006 압력 프레임은 받은 시각을 붙여 큐(`HandoffQueue`, 50개, 넘치면 가장 오래된 것을 버리고 `/can/status`의 `pressure_dropped`로 셈)에 넣고, 별도 스레드가 `/can/pressure_raw`로 낸다. DDS 쓰기가 멈춰도 AK45 피드백 처리(`Ak45Guard::on_feedback`)는 계속된다.
+- 시험:
+  - `jax_can/test/test_can_node_dds_stall.py`: can_node 송신을 LD_PRELOAD로 1 s마다 0.4 s 붙잡아도 무장 중 `/can/status`에 NoFeedback/NeedsRearm이 없고 압력 프레임이 하나도 빠지지 않는다.
+  - `jax_bringup/test/test_dds_profiles.py`: 프로필·compose·런치·정리 설정.
+  - `jax_bringup/test/test_dds_storm_guard.py`: 기본 프로필에서 storm(8회 × 4개) 중 can_node 출력 간격·지연 < 100 ms, finger_node 명령→결과 < 100 ms. 옛 기본값에서는 위 348/249/299 ms로 실패했다(재현은 타이밍에 달림).
 
 ## 8. 안전 규칙 요약
 

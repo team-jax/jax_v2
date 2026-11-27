@@ -2,9 +2,14 @@
 # dev  : the stack. Host network so the host's can0 / vcan0 is visible (configured on the host).
 #        X11 is passed through for rqt_image_view / RViz (host: xhost +local:docker).
 # sim  : MuJoCo simulator with a viewer window, on the host's vcan0 (host: sudo ip link add dev vcan0 type vcan).
-# dev/sim share the host IPC namespace: with host networking Fast DDS picks its shared-memory transport
-#        for peers on the same host, which fails between containers with separate /dev/shm (discovery
-#        works, data never arrives).
+# DDS  : every process defaults to UDPv4 (docker/fastdds_udp.xml). Shared memory only on the camera image path:
+#        the sim service (sim_node) and vision_node (its launch file reads JAX_SHM_PROFILES_FILE) use
+#        docker/fastdds_shm.xml. Shared memory stalled can_node's writes 330-400 ms during participant-join storms
+#        (docs/ARCHITECTURE.md §7.1).
+# dev/sim share the host IPC namespace: the camera frames go sim -> dev over shared memory, which fails between
+#        containers with separate /dev/shm (discovery works, data never arrives).
+# dev/sim start with docker/entrypoint.sh: `fastdds shm clean` (zombie shared-memory files of killed containers
+#        made a new participant hang forever), then the command.
 # GPU  : dev/sim/test run with the NVIDIA GPU (host: nvidia-container-toolkit + `nvidia-ctk runtime configure`).
 #        Rendering in software (llvmpipe) took ~12 cores and starved the simulator's 50 Hz CAN feedback.
 # test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0 (headless).
@@ -23,6 +28,7 @@ services:
       - jax_build:/build
       - /tmp/.X11-unix:/tmp/.X11-unix
     working_dir: /ws
+    entrypoint: ["/ws/docker/entrypoint.sh"]
     environment:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTEST_ADDOPTS=-p no:cacheprovider
@@ -30,7 +36,8 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
-      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # 16 MB SHM segments: whole camera frames
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_udp.xml   # UDPv4 only (see DDS above)
+      - JAX_SHM_PROFILES_FILE=/ws/docker/fastdds_shm.xml            # vision_node only: 16 MB SHM, whole camera frames
     stdin_open: true
     tty: true
   sim:
@@ -43,6 +50,7 @@ services:
       - jax_build:/build
       - /tmp/.X11-unix:/tmp/.X11-unix
     working_dir: /ws
+    entrypoint: ["/ws/docker/entrypoint.sh"]
     environment:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTEST_ADDOPTS=-p no:cacheprovider
@@ -50,14 +58,14 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
-      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # 16 MB SHM segments: whole camera frames
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # sim_node publishes the camera: 16 MB SHM segments
     command: >
       bash -c "scripts/build.sh && source /build/install/setup.bash && cd /tmp &&
                ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"
   test:
     image: jax:jazzy
     gpus: all                     # NVIDIA via nvidia-container-toolkit (MuJoCo / RViz rendering)
-    shm_size: 1gb                 # every DDS participant maps a 16 MB segment (docker/fastdds_shm.xml); default is 64 MB
+    shm_size: 1gb                 # SHM participants (camera tests) map 16 MB segments each; default is 64 MB
     cap_add:
       - NET_ADMIN
     volumes:
@@ -69,7 +77,8 @@ services:
       - PYTEST_ADDOPTS=-p no:cacheprovider
       - ROS_DOMAIN_ID=77          # isolated from dev/sim running on the host network
       - NVIDIA_DRIVER_CAPABILITIES=all
-      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_udp.xml   # as dev; camera tests choose SHM per test file
+      - JAX_SHM_PROFILES_FILE=/ws/docker/fastdds_shm.xml
 
 volumes:
   jax_build:

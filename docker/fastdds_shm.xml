@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Fast DDS transports for every container (docker/compose.yaml FASTRTPS_DEFAULT_PROFILES_FILE).
+<!-- Fast DDS transports for the camera image path only (docs/ARCHITECTURE.md §7.1): the image publisher (compose
+     sim service: sim_node; later the RealSense driver) and vision_node (jax_vision/launch/vision.launch.py, via
+     JAX_SHM_PROFILES_FILE). Every other process uses docker/fastdds_udp.xml: shared memory stalled can_node's writes
+     330-400 ms during join storms. Two participants with this profile exchange the frames over shared memory; with
+     everyone else they talk UDPv4.
      The default shared-memory segment (512 KB) is smaller than one 848x480 rgb8 frame (1.2 MB), so camera frames
      went over UDP loopback and ~30 % of the colour frames were lost (measured 2026-11-27: 63/90 delivered;
-     with this 16 MB segment 90/90). UDPv4 stays for peers on other hosts. -->
+     with this 16 MB segment 90/90). -->
 <dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
   <profiles>
     <transport_descriptors>

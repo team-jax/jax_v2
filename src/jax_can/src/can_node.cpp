@@ -5,6 +5,9 @@
 //   last AK45 targets (hold). Current Brake 0A is never sent.
 // - AK45 targets are resent at resend_hz while Ak45Guard allows it (feedback fresh, no error,
 //   no over-temperature, no feedback gap since arm).
+// - Threads: the receive thread only parses frames and updates state; it never touches DDS. A DDS write can block
+//   for hundreds of ms (docs/ARCHITECTURE.md §7.1), and AK45 feedback processed that late latches NeedsRearm.
+//   STM pressure frames are stamped at reception and handed to a publisher thread (HandoffQueue).
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -25,6 +28,7 @@
 
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "jax_can/ak45_guard.hpp"
+#include "jax_can/handoff_queue.hpp"
 #include "jax_can/protocol.hpp"
 #include "jax_can/socket_can.hpp"
 #include "jax_interfaces/msg/ak45_feedback.hpp"
@@ -41,6 +45,9 @@ using jax_interfaces::msg::CommandResult;
 using jax_interfaces::msg::MotorCommand;
 using jax_interfaces::msg::PressureRaw;
 using std_srvs::srv::Trigger;
+
+// 5 s of 10 Hz STM frames: only a publisher thread blocked that long drops (the oldest) frames.
+constexpr std::size_t kPressureQueue = 50;
 
 class CanNode : public rclcpp::Node {
  public:
@@ -103,6 +110,7 @@ class CanNode : public rclcpp::Node {
     feedback_timer_ = create_wall_timer(period(feedback_hz), [this] { publish_feedback(); });
     status_timer_ = create_wall_timer(period(status_hz), [this] { publish_status(); });
 
+    pressure_thread_ = std::thread([this] { pressure_publish_loop(); });
     rx_thread_ = std::thread([this] { rx_loop(); });
     RCLCPP_INFO(get_logger(), "can_node on %s: not armed (no motion until /can/arm)", iface_.c_str());
   }
@@ -110,6 +118,8 @@ class CanNode : public rclcpp::Node {
   ~CanNode() override {
     running_ = false;
     if (rx_thread_.joinable()) rx_thread_.join();  // receive() polls with 100 ms timeout
+    pressure_q_.close();
+    if (pressure_thread_.joinable()) pressure_thread_.join();
     if (lock_fd_ >= 0) ::close(lock_fd_);
   }
 
@@ -208,9 +218,24 @@ class CanNode : public rclcpp::Node {
         guard_.on_feedback(*fb, Clock::now());
       } else if (auto p = parse_pressure_raw(*f)) {
         PressureRaw msg;
-        msg.header.stamp = now();
+        msg.header.stamp = now();  // reception time
         msg.data = std::move(*p);
-        pressure_pub_->publish(msg);
+        pressure_q_.push(std::move(msg));
+      }
+    }
+  }
+
+  // The only thread that writes /can/pressure_raw: frames in reception order, drained as they come.
+  void pressure_publish_loop() {
+    for (;;) {
+      auto msgs = pressure_q_.wait_pop_all();
+      if (msgs.empty()) return;  // closed
+      for (const auto& m : msgs) {
+        try {
+          pressure_pub_->publish(m);
+        } catch (const std::exception& e) {
+          if (rclcpp::ok()) RCLCPP_ERROR(get_logger(), "/can/pressure_raw publish failed: %s", e.what());
+        }
       }
     }
   }
@@ -256,6 +281,7 @@ class CanNode : public rclcpp::Node {
     kv("err_frames", std::to_string(c.err_frames));
     kv("ack_errors", std::to_string(c.ack_errors));
     kv("bus_off", std::to_string(c.bus_off));
+    kv("pressure_dropped", std::to_string(pressure_q_.dropped()));
     bool blocked = false;
     for (uint8_t id : kAk45Ids) {
       const Block b = guard_.check(id, t);
@@ -286,6 +312,8 @@ class CanNode : public rclcpp::Node {
   int lock_fd_ = -1;
   std::unique_ptr<SocketCan> can_;
   std::atomic<bool> running_{true};
+  HandoffQueue<PressureRaw> pressure_q_{kPressureQueue};
+  std::thread pressure_thread_;
   std::thread rx_thread_;
 
   rclcpp::Publisher<CommandResult>::SharedPtr result_pub_;

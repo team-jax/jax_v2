@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Default Fast DDS transport for every process (docker/compose.yaml FASTRTPS_DEFAULT_PROFILES_FILE): UDPv4 only.
+     Shared memory stays on the camera image path only (docker/fastdds_shm.xml; docs/ARCHITECTURE.md §7.1).
+     Fast DDS 2.14 takes one participant-wide send mutex for every write, and the shared-memory transport can sleep
+     333 ms under it (Port::healthy_check() on the first write to a peer's port). Demo join storm 2026-11-27, can_node
+     outputs: SHM 16 MB + UDPv4 -> max gap 346 / 329 ms (/can/ak45/feedback), 399 ms (/can/pressure_raw);
+     UDPv4 only -> 38 / 38 ms. -->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>udp</transport_id>
+        <type>UDPv4</type>
+      </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="jax_runtime" is_default_profile="true">
+      <rtps>
+        <userTransports>
+          <transport_id>udp</transport_id>
+        </userTransports>
+        <useBuiltinTransports>false</useBuiltinTransports>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>
