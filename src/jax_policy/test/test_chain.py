@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from conftest import DEPLOY, URDF
 
-from jax_policy.chain import Chain, ChainError, StepInput
+from jax_policy.chain import PUSH_HOLD, PUSH_MOVE, Chain, ChainError, StepInput
 from jax_policy.constants import ARM_IDS, DT, FINGER_IDS, LIMITS_V3_RAD
 from jax_policy.kinematics import Kinematics
 from jax_policy.raise_path import push_delta
@@ -89,7 +89,8 @@ def test_raise_ends_at_reference_pose():
 def test_push_end_pose():
     outs = run(make_chain(), FakeWorld(), lambda o: o.stage == "grasp")
     push = [o for o in outs if o.stage == "push"]
-    assert len(push) == 45
+    assert (PUSH_MOVE, PUSH_HOLD) == (60, 15)          # 1.0 s move (README 7.3: 30; user decision 2026-11-27)
+    assert len(push) == 75
     want = np.clip(END_POSE_00 + push_delta(TABLES, 0, 0), LIMITS_V3_RAD[list(ARM_IDS), 0], LIMITS_V3_RAD[list(ARM_IDS), 1])
     assert np.allclose(push[-1].q_cmd[list(ARM_IDS)], want, atol=np.radians(0.1))
     assert np.isclose(push[-1].q_cmd[12], math.radians(-30.0))      # thumb still open
@@ -168,9 +169,29 @@ def test_cube_dropped_during_return_fails():
 
 def test_motor_targets_rate_limited():
     """Final review #2: the trained motors could not move faster than 1 rad/s (README 5.3); at edge cubes the
-    push delta (up to ~45 deg in 0.5 s) commanded ~2.3 rad/s. Motor targets change <= 1 rad/s * DT per step."""
+    README push (30 steps) commanded up to ~3.5 rad/s. Motor targets change <= 1 rad/s * DT per step."""
     cube = CUBE + [-0.12, 0.16, 0.0]
     outs = run(make_chain(cube=cube), FakeWorld(cube=cube), lambda o: o.stage in ("done", "failed"))
     q = np.array([np.zeros(14)] + [o.q_cmd for o in outs])
     assert np.max(np.abs(np.diff(q, axis=0))) <= 1.0 * DT + 1e-9, np.max(np.abs(np.diff(q, axis=0))) / DT
     assert outs[-1].stage == "done", (outs[-1].stage, outs[-1].reason)
+
+
+def test_push_stays_under_the_motor_limit_at_every_cell_centre():
+    """The 60-step push (user decision 2026-11-27) keeps the smoothstep peak speed (1.5 x delta / move time) at or
+    under 1 rad/s at the centres of the 164 cells /sim/reset random_cube samples from (max 0.95). The README 30-step
+    push needed more at 38 of them (up to 1.89), and the 1 rad/s limit bent the hand path into the cube."""
+    from jax_sim.cube import DX_RANGE, DY_RANGE
+    gx, gy, valid = TABLES.mask["gx"], TABLES.mask["gy"], TABLES.mask["valid"]
+    peaks = []
+    for i in range(len(gx) - 1):
+        for j in range(len(gy) - 1):
+            if not (valid[i, j] and valid[i + 1, j] and valid[i, j + 1] and valid[i + 1, j + 1]):
+                continue
+            if (gx[i + 1] <= DX_RANGE[0] + 1e-6 or gx[i] >= DX_RANGE[1] - 1e-6
+                    or gy[j + 1] <= DY_RANGE[0] + 1e-6 or gy[j] >= DY_RANGE[1] - 1e-6):
+                continue
+            d = push_delta(TABLES, (gx[i] + gx[i + 1]) / 2, (gy[j] + gy[j + 1]) / 2)
+            peaks.append(1.5 * float(np.max(np.abs(d[:7]))) / (PUSH_MOVE * DT))
+    assert len(peaks) == 164
+    assert max(peaks) <= 1.0, max(peaks)

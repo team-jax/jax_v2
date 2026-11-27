@@ -5,7 +5,8 @@ Output: 14 joint targets (Isaac order, rad, document sign convention) to send to
 
   raise   0 <= t < 8.0      P_geo + S -> low-pass + rate limit; thumb first joint closes to -30 deg
   settle  8.0 <= t < 8.65   same rule, the path holds its last knot (README 7.2: fixed 8.65 s on the robot)
-  push    45 steps          q_h + smoothstep(k / 30) delta for 30 steps, then held 15 (README 7.3)
+  push    75 steps          q_h + smoothstep(k / 60) delta for 60 steps (1.0 s), then held 15 (README 7.3 moves
+                            in 30 steps; see PUSH_MOVE)
   grasp                     policy -> force close -> lift IK, 0.5 s blend from the push pose (README 7.4-7.6)
   return  2.5 s + hold      once the cube is 4 cm up for 0.5 s: smoothstep to the L pose (README 7.7)
   done                      README 7.8 conditions for 0.5 s; then the last targets are held
@@ -31,7 +32,11 @@ from jax_policy.raise_path import RaiseFilter, p_geo, push_delta, thumb_first
 
 N_RAISE_END = 480            # 8.0 s
 N_HANDOVER = 519             # 8.65 s
-PUSH_MOVE, PUSH_HOLD = 30, 15
+# Push: README 7.3 moves in 30 steps (0.5 s). At 38 of the 164 reach cells that needs more than 1 rad/s (up to
+# 1.89; reference cell 0.64), the 1 rad/s motor limit clips the fast joints, the hand path bends and the fingers
+# shove the cube 2-3 cm before the grasp. 60 steps (1.0 s): <= 0.95 rad/s at every cell centre. User decision
+# 2026-11-27 (ARCHITECTURE 5.5).
+PUSH_MOVE, PUSH_HOLD = 60, 15
 BLEND_STEPS = 30             # 0.5 s
 MOTOR_RATE_RAD_S = 1.0       # README 5.3 drive speed limit (arm and fingers)
 RETURN_TIMEOUT_S = 5.0       # 2.5 s return + 0.5 s done hold + margin

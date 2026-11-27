@@ -173,3 +173,20 @@ def test_noslip_enabled(world):
     """Plan 4 Task 6: without the noslip pass MuJoCo's soft contacts let a pinched cube creep down the pads
     (~1 cm/s at mu 2.0, 1-2 N squeeze) and the policy drops it; PhysX (training) and real pads do not creep."""
     assert world.model.opt.noslip_iterations == 10
+
+
+def test_finger_cube_contacts_resist_twisting(world):
+    """Finger pad x cube pairs are condim 4 with torsion 0.005 m (rubber-wrapped cube on 12 mm pads = contact patch,
+    user decision 2026-11-27); every other pair stays condim 3 (sliding only)."""
+    m = world.model
+    pads = ("Finger_1_1", "Finger_2_1", "Finger_3_1", "Finger_1_2", "Finger_2_2", "Finger_3_2")
+    finger_cube = 0
+    for i in range(m.npair):
+        name = m.pair(i).name
+        if name.endswith("__cube") and name.split("_col")[0] in pads:
+            finger_cube += 1
+            assert m.pair_dim[i] == 4, name
+            assert np.allclose(m.pair_friction[i, :3], [2.0, 2.0, 0.005]), (name, m.pair_friction[i])
+        else:
+            assert m.pair_dim[i] == 3, name
+    assert finger_cube >= 6

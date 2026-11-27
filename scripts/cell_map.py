@@ -13,7 +13,8 @@ What the chain is fed / how the motors move:
   live   ros + robot_service's measured tick timing (late / bunched ticks), random command and pressure delays
   --ak45-slew on (default): the AK45 joints follow their command at <= 1 rad/s in physics time like sim_node's
          Ak45Emulator (and the real drive). test_chain_mujoco has no slew; the ROS cross-check only matches with it.
-  --contact: finger-cube contact model (CONTACTS); --patch: EXPERIMENT chain constants (PUSH_MOVE, ...), src unchanged
+  --contact: finger-cube contact model (CONTACTS; default = jax_sim's); --patch: EXPERIMENT chain constants
+         (PUSH_MOVE, ...), src unchanged. The chain before 2026-11-27: --patch PUSH_MOVE=30 --contact a_mu2.0_c3
 
 Commands (run in the test container; it has mujoco, onnxruntime, pinocchio, cv2):
   map       sweep cells x yaws x modes -> <out>/runs.csv (appends, skips rows already there)
@@ -81,11 +82,13 @@ LIVE_CELLS = {(-0.295, 0.27): "reference (live 4/4 @ yaw 0)", (-0.375, 0.43): "l
               (-0.415, 0.17): "weak (live vision 0/4, truth 1/2 @ yaw 15)"}
 
 
-# finger-cube contact models (finger pad bodies x cube pairs only; World keeps everything else). jax_sim.world builds
-# them with condim 3, so the torsional coefficient (friction[2]) is ignored: a point pinch can pivot freely.
+# finger-cube contact models (finger pad bodies x cube pairs only; World keeps everything else). Until 2026-11-27
+# jax_sim.world built them with condim 3 (variant a: the torsional coefficient friction[2] is ignored, a point pinch
+# can pivot freely); since then its default is variant b 0.005 (WorldParams.finger_cube_*).
+DEFAULT_CONTACT = "b_mu2.0_c4_t0.005"
 CONTACTS = {
-    "a_mu2.0_c3": dict(mu=2.0, condim=3, torsion=0.005),       # current src default
-    "b_mu2.0_c4_t0.005": dict(mu=2.0, condim=4, torsion=0.005),
+    "a_mu2.0_c3": dict(mu=2.0, condim=3, torsion=0.005),       # jax_sim default before 2026-11-27
+    "b_mu2.0_c4_t0.005": dict(mu=2.0, condim=4, torsion=0.005),  # jax_sim default since 2026-11-27
     "b_mu2.0_c4_t0.010": dict(mu=2.0, condim=4, torsion=0.010),
     "c_mu2.5_c3": dict(mu=2.5, condim=3, torsion=0.005),
 }
@@ -93,8 +96,9 @@ DIGIT_OF = {"Finger_1_1": 0, "Finger_1_2": 0, "Finger_2_1": 1, "Finger_2_2": 1, 
 
 
 def apply_contact(world, variant):
-    """Override the finger-pad x cube contact pairs (model fields, this process only). Returns the pair count."""
-    if variant in (None, "", "a_mu2.0_c3"):
+    """Override the finger-pad x cube contact pairs (model fields, this process only). None = World's default.
+    Returns the pair count."""
+    if variant in (None, ""):
         return 0
     c = CONTACTS[variant]
     m = world.model
@@ -322,7 +326,7 @@ def run_one(ctx, x, y, yaw_deg, sensing="ideal", seed=0, trace=None, snap=None, 
                     next_truth += TRUTH_S
 
     rec = dict(x=round(x, 4), y=round(y, 4), dx=round(x - CUBE_REF_XY[0], 4), dy=round(y - CUBE_REF_XY[1], 4),
-               yaw=yaw_deg, sensing=sensing, seed=seed, contact=contact or "a_mu2.0_c3", ak45_slew=bool(slew))
+               yaw=yaw_deg, sensing=sensing, seed=seed, contact=contact or DEFAULT_CONTACT, ak45_slew=bool(slew))
     st = dict(stage=None, z0=None, t_grasp=None, xy_grasp=None, grip_t=None, rel_grip=None, slip_t=None,
               first_touch=[None] * 3, max_digit=np.zeros(3), max_rise=0.0, t_rise4=None, t_return=None,
               palm_max=0.0, palm_body="", push_palm_max=0.0, push_palm_body="", drop_t=None, peak_rise_t=None,
@@ -958,7 +962,7 @@ def cmd_trace(a):
     os.makedirs(a.out, exist_ok=True)
     tag = a.tag or (f"x{a.x:+.3f}_y{a.y:+.3f}_yaw{a.yaw:+.0f}_{a.sensing}{'' if a.sensing == 'ideal' else a.seed}"
                     f"{'' if a.ak45_slew == 'on' else '_noslew'}"
-                    f"{'' if a.contact == 'a_mu2.0_c3' else '_' + a.contact}")
+                    f"{'' if a.contact in (None, DEFAULT_CONTACT) else '_' + a.contact}")
     trace, frames = [], []
     import jax_sim.world as jw
     holder = {}
@@ -1047,7 +1051,8 @@ def cmd_compare(a):
     """Direct trace (cmd_trace *_trace.jsonl) vs a ROS series (cell_map_ros.py series/*.jsonl) at chain times."""
     tr = [json.loads(l) for l in open(a.direct)]
     ros = [(name, _load_ros_series(p_)) for name, p_ in zip(a.label, a.ros)]
-    times = a.times or [4.0, 8.0, 8.65, 9.0, 9.4, 9.7, 10.0, 10.4, 10.9, 11.4, 12.0]
+    tg = a.t_grasp or grasp_start_s()
+    times = a.times or [4.0, 8.0, 8.65, 9.0, tg, tg + 0.3, tg + 0.6, tg + 1.0, tg + 1.5, tg + 2.0, tg + 2.6]
     names = ("sh_pitch", "sh_roll", "sh_yaw", "elbow", "fore_roll", "wr_pitch", "wr_yaw", "f1_1", "f2_1", "rotB",
              "f1_2", "f2_2", "th_1", "th_2")
     for t in times:
@@ -1097,9 +1102,10 @@ def cmd_replay(a):
             acc.update(r["data"])
             cmds.append((r["wall"], dict(acc)))
         fb_pairs.append((r["t"], r["wall"]))
-    # wall time of chain t = 9.4 (grasp start)
+    # wall time of the grasp start (chain time of the recording's chain: --t-grasp, default this chain's)
+    tg = a.t_grasp or grasp_start_s()
     for t, w in fb_pairs:
-        if t >= 9.4:
+        if t >= tg:
             t_grasp_wall = w
             break
     world = World.build(ROBOT_DIR, table)
@@ -1168,6 +1174,14 @@ def cmd_figure(a):
     cv2.imwrite(a.out, cv2.resize(out, None, fx=a.scale, fy=a.scale, interpolation=cv2.INTER_AREA))
 
 
+def grasp_start_s():
+    """Chain time of the grasp start: handover + push move + push hold (reads jax_policy.chain now, so --patch
+    applies)."""
+    import jax_policy.chain as ch
+    from jax_policy.constants import DT
+    return (ch.N_HANDOVER + ch.PUSH_MOVE + ch.PUSH_HOLD) * DT
+
+
 # ----------------------------------------------------------------------------------------------- experiments
 PATCHABLE = {"PUSH_MOVE": ("jax_policy.chain", int), "PUSH_HOLD": ("jax_policy.chain", int),
              "PREGRASP_LOWER_M": ("jax_policy.raise_path", float)}
@@ -1202,7 +1216,7 @@ def main(argv=None):
     m.add_argument("--ak45-slew", default="on", choices=["on", "off"],
                    help="AK45 joints follow at <= 1 rad/s like sim_node's emulator (on) or jump (off, test_chain_mujoco)")
     m.add_argument("--limit", type=int, default=0, help="only this many cells (spread out; smoke run)")
-    m.add_argument("--contact", default="a_mu2.0_c3", choices=list(CONTACTS),
+    m.add_argument("--contact", default=None, choices=list(CONTACTS),
                    help="finger-cube contact model (one per output dir: rows are keyed without it)")
     c = sub.add_parser("contacts", help="finger-cube contact model comparison on given cells")
     c.add_argument("--out", required=True)
@@ -1218,6 +1232,7 @@ def main(argv=None):
     cp.add_argument("--ros", nargs="+", required=True, help="series/*.jsonl from cell_map_ros.py")
     cp.add_argument("--label", nargs="+", required=True)
     cp.add_argument("--times", type=float, nargs="*")
+    cp.add_argument("--t-grasp", type=float, help="grasp start (chain s) of the recorded chain; default this chain's")
     rp = sub.add_parser("replay", help="open-loop replay of a recorded ROS command stream into MuJoCo")
     rp.add_argument("--ros", required=True)
     rp.add_argument("--x", type=float, required=True)
@@ -1225,6 +1240,8 @@ def main(argv=None):
     rp.add_argument("--yaw", type=float, required=True)
     rp.add_argument("--delay-ms", type=float, default=0.0)
     rp.add_argument("--ak45-slew", action="store_true")
+    rp.add_argument("--t-grasp", type=float, help="grasp start (chain s) of the recorded chain (9.4 before the "
+                    "60-step push); default this chain's")
     fg = sub.add_parser("figure", help="key frames of rendered traces side by side")
     fg.add_argument("--dir", required=True)
     fg.add_argument("--tags", nargs="+", required=True)
@@ -1246,7 +1263,7 @@ def main(argv=None):
     t.add_argument("--render", action="store_true")
     t.add_argument("--azimuth", type=float, default=0.0)
     t.add_argument("--tag", default="")
-    t.add_argument("--contact", default="a_mu2.0_c3", choices=list(CONTACTS))
+    t.add_argument("--contact", default=None, choices=list(CONTACTS), help="default: jax_sim's (b 0.005)")
     t.add_argument("--ak45-slew", default="on", choices=["on", "off"])
     t.add_argument("--holder", default="urdf", choices=["urdf", "sim"],
                    help="camera holder body: robot_v3 URDF pose (as test_chain_mujoco) or as sim_node places it")

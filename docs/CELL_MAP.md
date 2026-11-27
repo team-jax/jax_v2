@@ -35,10 +35,12 @@ JAX_BUILD_VOLUME=jax_build_robust docker compose -f docker/compose.yaml run --rm
   - 기준 칸은 0.64 rad/s다.
   - 1 rad/s 제한에 걸린 관절만 늦어져 손 경로가 휘고, 손가락이 큐브를 2–3 cm 밀고 돌린다.
   - 그 뒤 정책이 모서리를 집어 큐브를 떨어뜨린다("no lift", "cube lost during the return").
-- 제안(미적용, 사용자 승인 필요):
+- 적용(2026-11-27 사용자 결정, ARCHITECTURE §5.5):
   - `PUSH_MOVE` 30 → 60(1.0 s)
     - 전체 지도 98.3 % (짝비교 p = 0.01)
     - ROS 약한 칸 4/4 (기존 1/9)
   - 손가락-큐브 접촉 condim 4, torsion 0.005 m
     - 고무 큐브와 12 mm 패드의 접촉면을 반영한다.
-    - 지도 전체 효과는 미미하다(97.6 vs 97.1 %).
+    - 지도 전체 효과는 미미하다(97.6 vs 97.1 %). 둘을 함께 쓰면 98.6 %다.
+  - `test_chain_mujoco`에 AK45 1 rad/s 추종과 라이브 약한 칸 시험을 넣었다.
+- 이제 `cell_map.py`의 기본값이 새 체인(60스텝)과 새 접촉이다. 예전 동작은 `--patch PUSH_MOVE=30 --contact a_mu2.0_c3`로 본다.

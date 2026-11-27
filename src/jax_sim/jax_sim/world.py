@@ -10,7 +10,8 @@ Body gravcomp cannot do that per motor (spec deviation recorded in the design do
 
 Friction is set per contact pair to Isaac's averaging rule (MuJoCo's default is the max):
 finger-cube 2.0, cube-table 1.6, finger-table 1.6, other robot-cube 1.2, other robot-table 0.8.
-Robot/cube/table contacts are explicit pairs only; the floor collides dynamically.
+Finger-cube pairs also resist twisting (condim 4, torsion 0.005 m; WorldParams.finger_cube_*); the others are
+condim 3 (sliding only). Robot/cube/table contacts are explicit pairs only; the floor collides dynamically.
 """
 import math
 import os
@@ -76,6 +77,14 @@ class WorldParams:
     # pads ~1 cm/s and the grasp policy dropped it (plan 4 Task 6). The noslip pass removes the creep, like
     # PhysX (training) and real rubber pads. With it the chain lifts 15.3-16.0 cm (README: 14.3-16.0). Not in the spec.
     noslip_iterations: int = 10
+    # Finger pad x cube contacts are patches, not points: the real cube is wrapped in rubber and pressed on 12 mm FSR
+    # pads. condim 3 (MuJoCo point contact) has no twisting friction at all (friction[2] is ignored), so an edge
+    # pinch can walk off the cube. condim 4 adds torsional friction: max spin torque = torsion x normal force (m).
+    # A uniform circular patch of radius R with Coulomb mu carries (2/3) mu R F_n; mu 2.0, R ~ 4 mm (inside the 6 mm
+    # pad radius) -> 0.005 m. User decision 2026-11-27 (scripts/cell_map.py: shorter contact walk and pivot on the
+    # weak cells, 34/45 vs 18/45 there; whole reach map 97.6 vs 97.1 %, with the 60-step push 98.6 %). Not in the spec.
+    finger_cube_condim: int = 4
+    finger_cube_torsion: float = 0.005  # m
 
 
 def _aruco_png(params: WorldParams, path: str) -> None:
@@ -196,9 +205,10 @@ class World:
         pad_names = set(PAD_BODIES)
         for body, g in robot_geoms:
             finger = body in pad_names
-            spec.add_pair(name=f"{g}__cube", geomname1=g, geomname2="cube_box", condim=3,
-                          friction=[MU["finger_cube" if finger else "robot_cube"], MU["finger_cube" if finger
-                                    else "robot_cube"], 0.005, 0.0001, 0.0001])
+            mu_c = MU["finger_cube" if finger else "robot_cube"]
+            spec.add_pair(name=f"{g}__cube", geomname1=g, geomname2="cube_box",
+                          condim=params.finger_cube_condim if finger else 3,
+                          friction=[mu_c, mu_c, params.finger_cube_torsion if finger else 0.005, 0.0001, 0.0001])
             mu_t = MU["finger_table" if finger else "robot_table"]
             spec.add_pair(name=f"{g}__table", geomname1=g, geomname2="table", condim=3,
                           friction=[mu_t, mu_t, 0.005, 0.0001, 0.0001])
