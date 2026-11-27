@@ -21,7 +21,7 @@ from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
 from jax_interfaces.action import Grasp
-from jax_interfaces.msg import Ak45Feedback, CubeState
+from jax_interfaces.msg import Ak45Feedback, CubeState, Pressure
 from jax_interfaces.srv import Init, SimReset
 
 IFACE = "vcan0"
@@ -140,13 +140,18 @@ class Run:
 
     def __init__(self, ros, source, dx=0.0, dy=0.0, yaw=0.0):
         self.ros, self.fb, self.result, self.status, self.t_result = ros, [], None, None, None
+        self.fb_t = []                           # monotonic arrival of each feedback
         g = Grasp.Goal(cube_source=source, dx_m=float(dx), dy_m=float(dy), yaw_deg=float(yaw))
-        f = ros.action.send_goal_async(g, feedback_callback=lambda m: self.fb.append(m.feedback))
+        f = ros.action.send_goal_async(g, feedback_callback=self._on_feedback)
         assert ros.wait(f.done, 10.0), "goal response"
         self.handle = f.result()
         self.accepted = self.handle.accepted
         if self.accepted:
             self.handle.get_result_async().add_done_callback(self._done)
+
+    def _on_feedback(self, m):
+        self.fb_t.append(time.monotonic())
+        self.fb.append(m.feedback)
 
     def _done(self, f):
         self.t_result = time.monotonic()
@@ -309,11 +314,9 @@ def test_failure_after_success_keeps_its_reason(stack, ros):
     assert res2.stage == "canceled" and "internal error" not in res2.message, (res2.stage, res2.message)
 
 
-def test_vision_hidden_while_lifted_is_filled_from_the_hand(stack, ros):
-    """Live demo 2026-11-27: the hand hides the cube marker during grasp and lift. Here /vision/cube is the sim
-    truth (base_link), valid only while the cube is on the table (z < 0.765): once lifted every frame is
-    valid=false. robot_service must fill the cube from the fingertip + latched offset, or the rise check stays 0
-    and the chain ends 'no lift'."""
+def start_vision_relay(ros, valid):
+    """/vision/cube from the sim truth (base_link, stamped with the truth stamp) at 30 Hz; valid=valid(truth msg).
+    Returns the stop event and the thread."""
     from jax_robot.grasp_logic import doc_to_base
     pub = ros.node.create_publisher(CubeState, "/vision/cube", qos_profile_sensor_data)
     stop_relay = threading.Event()
@@ -330,13 +333,22 @@ def test_vision_hidden_while_lifted_is_filled_from_the_hand(stack, ros):
                 q = c.pose.orientation
                 m.yaw_deg = math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
                 m.yaw_deg = (m.yaw_deg + 45.0) % 90.0 - 45.0
-                m.valid = p.z < CUBE_Z + 0.005
+                m.valid = bool(valid(c))
                 m.confidence = 1.0 if m.valid else 0.0
                 pub.publish(m)
             time.sleep(1 / 30)
 
     th = threading.Thread(target=relay, daemon=True)
     th.start()
+    return stop_relay, th
+
+
+def test_vision_hidden_while_lifted_is_filled_from_the_hand(stack, ros):
+    """Live demo 2026-11-27: the hand hides the cube marker during grasp and lift. Here /vision/cube is the sim
+    truth (base_link), valid only while the cube is on the table (z < 0.765): once lifted every frame is
+    valid=false. robot_service must fill the cube from the fingertip + latched offset, or the rise check stays 0
+    and the chain ends 'no lift'."""
+    stop_relay, th = start_vision_relay(ros, lambda c: c.pose.position.z < CUBE_Z + 0.005)
     try:
         init(ros)
         res, fb = grasp(ros, "vision")
@@ -347,6 +359,52 @@ def test_vision_hidden_while_lifted_is_filled_from_the_hand(stack, ros):
     finally:
         stop_relay.set()
         th.join(1.0)
+
+
+def test_vision_hidden_before_the_grip_latches_at_grip_onset(stack, ros):
+    """Live demo 2026-11-27 (camera on the stand): the closing fingers hid the marker 0.12 s before the grip
+    formed, so no gripped frame ever came, nothing was latched, rise stayed 0 and vision grasps failed 'no lift'
+    8 of 9. Here /vision/cube (sim truth, camera still running) turns valid=false from the moment the feedback
+    reaches stage 'grasp', before any pad touch: the grip forms 0.65-0.75 s later. robot_service must latch at grip
+    onset from the last valid frame (the cube rests where it was last seen until the grip lifts it).
+    Ruling (ledger): 'no missing steps after the grip' is checked on feedback arriving >= 0.3 s after the first
+    grip on /finger/pressure; MuJoCo probe: the grip drops for 1-3 steps within 0.13 s of first forming at 3 of 4
+    cells, then holds to done."""
+    from jax_policy.grasp import TOUCH_N, digit_forces
+    from jax_robot.grasp_logic import gripped
+    hidden = {"run": None, "t": None}
+    pressure = []                                # (monotonic arrival, force_n); reader only for this test
+    pressure_sub = ros.node.create_subscription(
+        Pressure, "/finger/pressure", lambda m: pressure.append((time.monotonic(), list(m.force_n))),
+        QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE))
+
+    def valid(_):                                # invalid from the first feedback past push (= 'grasp') on
+        run = hidden["run"]
+        if hidden["t"] is None and run is not None and any(f.stage not in ("raise", "settle", "push")
+                                                           for f in list(run.fb)):
+            hidden["t"] = time.monotonic()
+        return hidden["t"] is None
+
+    stop_relay, th = start_vision_relay(ros, valid)
+    try:
+        init(ros)
+        run = Run(ros, "vision")
+        assert run.accepted
+        hidden["run"] = run
+        res = run.wait_result()
+        assert res.success and res.stage == "done", res.message
+        assert json.loads(res.handover_state_json)["cube_rise_m"] >= 0.04
+        assert ros.cube_z() - CUBE_Z >= 0.10                      # really held up at the L
+        t_touch = next(t for t, f in list(pressure) if max(digit_forces(f)) >= TOUCH_N)
+        t_grip = next(t for t, f in list(pressure) if gripped(f))
+        assert hidden["t"] is not None and hidden["t"] < t_touch, (hidden["t"], t_touch)   # hidden before a touch
+        assert max(f.missing_steps for f in run.fb) > 0           # really unseen between the hide and the grip
+        after = [f.missing_steps for t, f in zip(run.fb_t, run.fb) if t >= t_grip + 0.3]
+        assert after and max(after) == 0, after                   # filled from the hand after the grip
+    finally:
+        stop_relay.set()
+        th.join(1.0)
+        ros.node.destroy_subscription(pressure_sub)
 
 
 def test_sigint_during_goal_exits(stack, ros):

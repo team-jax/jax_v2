@@ -182,12 +182,104 @@ def test_vision_fresh_frame_replaces_the_estimate():
                        seen + [0, 0, 0.01])
 
 
-def test_vision_no_fill_before_an_offset():
+# ------------------------------------------------------------------ vision: marker hidden before the grip forms
+# Live demo 2026-11-27: the closing fingers hid the marker 0.12 s before the grip formed, so no gripped frame ever
+# came and nothing was latched. Ruling (ledger, coordinator 2026-11-27): at grip onset with no offset yet, latch
+# from the newest valid frame when (a) the camera is alive (newest message of either kind <= STALE_S old), (b) the
+# marker vanished while the camera ran (an invalid frame followed that valid frame within STALE_S) and (c) that
+# frame is <= GRIP_LATCH_MAX_AGE_S = 1.5 s old. This replaces test_vision_no_fill_before_an_offset, which asserted
+# None for exactly the failing case (hidden 0.1 s before the grip).
+T0 = 20.0                                               # stamp of the last valid frame
+FRAME = 1 / 30                                          # camera period
+CHAIN0 = 15.0                                           # chain_t = now - CHAIN0
+OPEN = np.zeros(6)
+TIP_ON = TIP + [0.004, -0.003, -0.006]                  # fingertip midpoint at grip onset: moved since the last frame
+
+
+def _seen_then_hidden(hidden_until, first_invalid=T0 + FRAME, every=FRAME):
+    """Valid frames up to T0 while the hand is open (offset not latched), then invalid frames from first_invalid
+    every `every` s up to hidden_until (every=None: only the first one), each sampled like a control tick."""
     v = VisionCube()
-    v.on_msg(stamp_s=10.0, valid=True, pos_base=doc_to_base(CUBE_DOC), yaw_deg=0.0)
-    v.sample(10.01, np.zeros(6), TIP, chain_t=5.0)                         # seen, but not gripped: no latch
-    v.on_msg(stamp_s=10.1, valid=False, pos_base=None, yaw_deg=0.0)
-    assert v.sample(10.11, GRIP, TIP, chain_t=5.1)[1] is None
+    for k in range(3, -1, -1):
+        s = T0 - k * FRAME
+        v.on_msg(stamp_s=s, valid=True, pos_base=doc_to_base(CUBE_DOC), yaw_deg=0.0)
+        assert np.allclose(v.sample(s + 0.01, OPEN, TIP, chain_t=s + 0.01 - CHAIN0)[1], CUBE_DOC)
+    s = first_invalid
+    while s <= hidden_until + 1e-9:
+        v.on_msg(stamp_s=s, valid=False, pos_base=None, yaw_deg=0.0)
+        assert v.sample(s + 0.01, OPEN, TIP_ON, chain_t=s + 0.01 - CHAIN0)[1] is None     # unseen, not gripped
+        if every is None:
+            break
+        s += every
+    return v
+
+
+def test_vision_grip_latch_max_age_is_named():
+    from jax_robot import grasp_logic
+    assert grasp_logic.GRIP_LATCH_MAX_AGE_S == 1.5
+
+
+@pytest.mark.parametrize("grip_after", [0.1, 0.8, 1.4])
+def test_vision_marker_hidden_before_the_grip_latches_at_grip_onset(grip_after):
+    """At grip onset the fill is exactly the last seen position; after that it follows the fingertip midpoint:
+    last_pos + (tip_mid_now - tip_mid_at_grip_onset). 0.1 s = the live run; 0.8 s = sim, hidden from the grasp
+    start (MuJoCo probe: grip 0.65-0.75 s after the grasp start, + up to 0.1 s for the 10 Hz pressure)."""
+    t_on = T0 + grip_after
+    v = _seen_then_hidden(hidden_until=t_on - 0.01)
+    s_on, p_on = v.sample(t_on, GRIP, TIP_ON, chain_t=t_on - CHAIN0)
+    assert p_on is not None and np.allclose(p_on, CUBE_DOC)
+    assert s_on > T0                                                   # after the last real frame
+    for k in range(1, 4):
+        now = t_on + k / 60
+        v.on_msg(stamp_s=now - 0.01, valid=False, pos_base=None, yaw_deg=0.0)           # camera still running
+        rise = np.array([0.001 * k, 0.0, 0.02 * k])
+        s, p = v.sample(now, GRIP, TIP_ON + rise, chain_t=now - CHAIN0)
+        assert np.allclose(p, CUBE_DOC + rise)
+        assert s - s_on == pytest.approx(k / 60)                       # chain-time steps from the base frame
+
+
+def test_vision_no_latch_at_grip_onset_when_the_camera_went_silent():
+    """(a): one invalid frame, then nothing: at grip onset the newest message is 0.57 s old (> STALE_S)."""
+    v = _seen_then_hidden(hidden_until=T0 + FRAME, every=None)
+    assert v.sample(T0 + 0.6, GRIP, TIP_ON, chain_t=T0 + 0.6 - CHAIN0)[1] is None
+    assert v.sample(T0 + 0.62, GRIP, TIP_ON + [0, 0, 0.01], chain_t=T0 + 0.62 - CHAIN0)[1] is None
+
+
+def test_vision_no_latch_when_the_stream_went_stale_before_the_marker_vanished():
+    """(b): the first invalid frame came 0.6 s after the last valid one (> STALE_S): the camera stalled, so the
+    marker may have vanished long before; the camera is alive again at grip onset."""
+    v = _seen_then_hidden(hidden_until=T0 + 0.7, first_invalid=T0 + 0.6)
+    assert v.sample(T0 + 0.72, GRIP, TIP_ON, chain_t=T0 + 0.72 - CHAIN0)[1] is None
+
+
+def test_vision_no_latch_when_the_last_valid_frame_is_older_than_1_5_s():
+    """(c): a grip long after the marker vanished (cube knocked away or moved) must not inherit that position."""
+    v = _seen_then_hidden(hidden_until=T0 + 1.6)
+    assert v.sample(T0 + 1.62, GRIP, TIP_ON, chain_t=T0 + 1.62 - CHAIN0)[1] is None
+
+
+def test_vision_latches_only_at_grip_onset():
+    """Ruling (ledger): the hidden-marker latch is taken only on the step the grip forms. A grip that formed while
+    the camera was silent does not latch later when invalid frames resume: the hand may have lifted the cube
+    since the onset, so last_pos - tip_mid(now) would place it too low."""
+    v = _seen_then_hidden(hidden_until=T0 + FRAME, every=None)
+    assert v.sample(T0 + 0.6, GRIP, TIP_ON, chain_t=T0 + 0.6 - CHAIN0)[1] is None       # onset: camera silent
+    v.on_msg(stamp_s=T0 + 0.62, valid=False, pos_base=None, yaw_deg=0.0)                 # camera back, still hidden
+    assert v.sample(T0 + 0.63, GRIP, TIP_ON + [0, 0, 0.01], chain_t=T0 + 0.63 - CHAIN0)[1] is None
+
+
+def test_vision_fresh_gripped_frame_re_latches_after_a_grip_onset_latch():
+    t_on = T0 + 0.8
+    v = _seen_then_hidden(hidden_until=t_on - 0.01)
+    p_on = v.sample(t_on, GRIP, TIP_ON, chain_t=t_on - CHAIN0)[1]
+    assert p_on is not None and np.allclose(p_on, CUBE_DOC)
+    seen = CUBE_DOC + [0.01, 0.0, 0.05]
+    v.on_msg(stamp_s=t_on + 0.1, valid=True, pos_base=doc_to_base(seen), yaw_deg=0.0)
+    s, p = v.sample(t_on + 0.11, GRIP, TIP_ON + [0, 0, 0.04], chain_t=t_on + 0.11 - CHAIN0)
+    assert s == t_on + 0.1 and np.allclose(p, seen)                    # a fresh frame wins
+    v.on_msg(stamp_s=t_on + 0.13, valid=False, pos_base=None, yaw_deg=0.0)
+    p2 = v.sample(t_on + 0.14, GRIP, TIP_ON + [0, 0, 0.06], chain_t=t_on + 0.14 - CHAIN0)[1]
+    assert np.allclose(p2, seen + [0, 0, 0.02])                        # offset re-latched from that frame
 
 
 # ------------------------------------------------------------------ /can/status at the start (final review #4)

@@ -8,7 +8,8 @@ both frames once folded to [-45, 45).
 Cube sources give the chain one (stamp_s, pos_doc | None) per control step:
   VisionCube    the newest valid frame with its own stamp (re-sent unchanged while no new frame arrives, so the
                 cube velocity does not jump to 0); when the newest frame is invalid or older than STALE_S: the
-                fingertip midpoint + a latched offset while the hand grips, else None
+                fingertip midpoint + a latched offset while the hand grips (latched from a gripped frame, or at grip
+                onset from the last frame when the marker vanished before the grip), else None
   SimTruthCube  the newest /sim/truth/cube pose and its stamp
   ManualCube    the reference cube + (dx, dy); once gripped (thumb + finger 1 or 2) it rides with the fingertip midpoint
                 (provisional assumption for the first real-robot runs, docs/TODO.md)
@@ -23,6 +24,9 @@ from jax_policy.grasp import TOUCH_N, digit_forces
 
 CUBE_REF_Z = 0.760          # README 10: reference cube centre height (document frame)
 STALE_S = 0.5               # a cube measurement older than this does not start a grasp / is not re-sent
+GRIP_LATCH_MAX_AGE_S = 1.5  # oldest last-seen frame a grip onset may latch from (VisionCube): marker hide -> grip
+                            # seen by robot_service 0.6-0.85 s in the sim (grip 0.65-0.75 s after the grasp start
+                            # + 10 Hz pressure), x ~2 margin
 _C, _S = math.cos(BASE_YAW), math.sin(BASE_YAW)
 _R = np.array([[_C, -_S, 0.0], [_S, _C, 0.0], [0.0, 0.0, 1.0]])
 _P = np.asarray(BASE_POS, float)
@@ -65,21 +69,39 @@ class VisionCube:
 
     While the hand hides the cube (no valid frame, or the newest valid one older than STALE_S) and the hand grips
     (README 7.8: thumb + finger 1 or 2), the cube is filled in as fingertip midpoint (FK of the sent targets) +
-    the offset latched from the last valid frame seen while gripping. The fill is stamped with chain time counted
-    from that frame's stamp, so velocities stay consistent with the camera stamps. A fresh valid frame always
-    wins; without a grip or an offset the step is "not seen" (None)."""
+    a latched offset (cube - fingertip midpoint). The offset is latched
+      - from each new valid frame seen while gripping (offset = that frame - fingertip midpoint now), and
+      - at grip onset (the step the grip forms) with no offset yet, when the marker vanished before the grip
+        (live demo 2026-11-27: the closing fingers hid it 0.12 s before the grip): offset = newest valid frame -
+        fingertip midpoint at onset. The cube rests where it was last seen until the grip lifts it; the fingers
+        closed onto it since. Only when (a) the camera is alive (newest message, valid or not, <= STALE_S old),
+        (b) the marker vanished while the camera ran (an invalid frame followed that valid frame within STALE_S)
+        and (c) that frame is <= GRIP_LATCH_MAX_AGE_S old: a grip long after the marker vanished (cube knocked
+        away or moved) must not inherit that position. Not retried on later gripped steps (the hand may already
+        have lifted the cube), only at the next onset.
+    The fill is stamped with chain time counted from the base frame (the last frame sampled fresh, or the onset
+    frame), so velocities stay consistent with the camera stamps. A fresh valid frame always wins; without a grip
+    or an offset the step is "not seen" (None)."""
 
     def __init__(self):
         self.latest_valid = None        # (stamp_s, pos_doc, yaw_deg)
         self.latest_is_valid = False
-        self.offset = None              # cube - fingertip midpoint, from a valid frame seen while gripping
+        self.latest_msg_stamp = None    # newest message of either kind (camera alive)
+        self.vanished_stamp = None      # first invalid message after the newest valid frame
+        self.offset = None              # cube - fingertip midpoint (see the class docstring)
         self.latched_stamp = None       # stamp of the frame the offset came from
         self.fill_base = None           # (stamp_s, chain_t) where filled stamps count from
+        self.was_gripped = False        # grip at the previous sample (grip onset = not before, now yes)
 
     def on_msg(self, stamp_s: float, valid: bool, pos_base, yaw_deg: float) -> None:
+        stamp_s = float(stamp_s)
         self.latest_is_valid = bool(valid)
+        self.latest_msg_stamp = stamp_s
         if valid:
-            self.latest_valid = (float(stamp_s), base_to_doc(pos_base), fold45(yaw_deg))
+            self.latest_valid = (stamp_s, base_to_doc(pos_base), fold45(yaw_deg))
+            self.vanished_stamp = None
+        elif self.vanished_stamp is None:
+            self.vanished_stamp = stamp_s
 
     def start(self, now_s: float):
         if not self.latest_is_valid or self.latest_valid is None:
@@ -89,12 +111,29 @@ class VisionCube:
         if now_s - stamp > STALE_S:
             raise GraspError(f"cube measurement too old: {now_s - stamp:.2f} s (> {STALE_S} s)")
         self.offset = self.latched_stamp = self.fill_base = None
+        self.was_gripped = False
         return pos.copy(), yaw
+
+    def _hidden_before_grip(self, now_s: float) -> bool:
+        """Grip-onset latch conditions (a)-(c), class docstring."""
+        if self.latest_valid is None or self.vanished_stamp is None or self.latest_msg_stamp is None:
+            return False
+        stamp = self.latest_valid[0]
+        return (now_s - self.latest_msg_stamp <= STALE_S                  # (a) camera alive
+                and self.vanished_stamp - stamp <= STALE_S                 # (b) vanished while the camera ran
+                and now_s - stamp <= GRIP_LATCH_MAX_AGE_S)                # (c) seen recently enough
 
     def sample(self, now_s: float, pads_n, tip_mid, chain_t: Optional[float] = None) -> CubeSample:
         grip = pads_n is not None and tip_mid is not None and gripped(pads_n)
+        onset, self.was_gripped = grip and not self.was_gripped, grip
         fresh = (self.latest_is_valid and self.latest_valid is not None
                  and now_s - self.latest_valid[0] <= STALE_S)
+        if not fresh and onset and self.offset is None and self._hidden_before_grip(now_s):
+            stamp, pos, _ = self.latest_valid
+            self.offset = pos - np.asarray(tip_mid, float)
+            self.latched_stamp = stamp
+            if self.fill_base is None or self.fill_base[0] != stamp:      # that frame was never sampled fresh
+                self.fill_base = (stamp, chain_t)
         if fresh:
             stamp, pos, _ = self.latest_valid
             if grip and stamp != self.latched_stamp:             # latch from each new gripped frame
