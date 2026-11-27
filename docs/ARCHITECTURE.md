@@ -409,6 +409,17 @@ docs/ARCHITECTURE.md
     ros2 action send_goal --feedback /robot/grasp jax_interfaces/action/Grasp '{cube_source: sim_truth}'
     ```
     카메라로 잡으려면 `cube_source: vision`(vision_node 필요), 카메라 없이 기준 위치에 놓았으면 `'{cube_source: manual, dx_m: 0.0, dy_m: 0.0, yaw_deg: 0.0}'`. 취소는 `send_goal` 창에서 Ctrl-C. 다시 잡으려면 팔을 늘어뜨리고(`/sim/reset` 또는 실물에서 사람 손) `/init`부터.
+  - **시연 영상 녹화**(시뮬레이터, 헤드리스, 2026-11-27): `scripts/record_grasp_stack.sh`가 시험 컨테이너 안에서 vcan0·빌드·sim_node·`sim.launch.py`를 띄우고 `scripts/record_grasp.py record`로 칸마다 `/sim/reset` → `/init` → `/robot/grasp`(기본 `vision`)를 진짜로 돌리며 `/sim/truth/*`, 컬러 영상(JPEG), `/vision/cube`, `/robot/cube_marker`, 액션 피드백·결과를 기록한 뒤, 스택을 끄고 `render`로 영상을 만든다. 칸마다 최대 `--tries`번, 첫 성공에서 멈춘다(`--all-tries`면 전부). 실패한 시도도 `_FAILED` 클립으로 남는다.
+    ```
+    OUT=/home/bit/orca/workspaces/jax/_coord/videos
+    JAX_BUILD_VOLUME=jax_build_dds docker compose -f docker/compose.yaml run --rm -e ROS_DOMAIN_ID=88 \
+      -v "$OUT":/videos test scripts/record_grasp_stack.sh /videos/recordings /videos \
+      --cell=-0.295,0.27,0 --cell=-0.375,0.43,30 --tries 3
+    ```
+    - 칸은 `--cell=[이름=]x,y,yaw`(문서 좌표 m, °; 음수 때문에 `=`로 붙인다). 다시 그리기만: `-e RENDER_ONLY=1`, 시점 등은 `-e RENDER_ARGS="--azimuth 240 --distance 1.2"`.
+    - 결과: 시도마다 `<칸>_try<n>_success|_FAILED.webm`(VP8) · `.mp4`(H.264) · `.gif`(800 px, 3배속 미리보기), 성공 클립을 이은 `combined.webm`/`.mp4`, `README.md`(칸·결과 표). 기록(`recordings/*.pkl`, `manifest.json`)이 남아 시점만 바꿔 다시 그릴 수 있다.
+    - 화면: 왼쪽 = 기록한 `/sim/truth` 상태를 오프라인으로 다시 그린 3인칭 MuJoCo 화면(URDF의 시각 메시 .dae, 시뮬레이터는 충돌 메시로 그림; `--look sim`이면 시뮬레이터와 같은 모양), 오른쪽 = 기록한 D455 컬러 영상 + ArUco 검출·`/vision/cube`·체인이 쓰는 큐브, 아래 = 단계·체인 시간·실제 큐브 높이·결과. 오프라인으로 그리는 이유: 녹화가 시뮬레이터에 GPU 일을 더하지 않고(구독 몇 개뿐), 30 fps 시간축이 고르고, 로봇을 다시 돌리지 않고 시점을 바꿀 수 있다.
+    - 시험 컨테이너에서 sim_node의 `/sim/truth/*`는 10–11 Hz, 컬러 영상은 19–22 Hz로 왔다(한 실행기에서 카메라 렌더링과 함께 돌아 명목 30 Hz보다 느림). 왼쪽 화면은 진실 상태를 3차 Hermite 보간한다.
 
 ### 7.1 DDS 전송 (Fast DDS 2.14) [결정 2026-11-27]
 
