@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-realsense2-description \
         ros-jazzy-robot-state-publisher \
         ros-jazzy-urdfdom-py \
+        ros-jazzy-pinocchio \
         ros-jazzy-rqt-image-view \
         python3-pip \
         python3-opencv \
@@ -22,11 +23,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libglfw3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Simulator (src/jax_sim). Versions pinned (2026-11-26).
+# Simulator (src/jax_sim) and policy runtime (src/jax_policy: onnxruntime, 2026-11-27). Versions pinned.
 RUN pip install --no-cache-dir --break-system-packages \
         mujoco==4.0.1 \
         trimesh==5.2.2 \
-        pycollada==0.9.3
+        pycollada==0.9.3 \
+        onnxruntime==1.20.1
 # Headless rendering by default; the sim service switches to glfw for the viewer window.
 ENV MUJOCO_GL=egl
 

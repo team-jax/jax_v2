@@ -65,6 +65,10 @@ class WorldParams:
     # the light forearm-roll / hand-roll / RotationBody links otherwise limit-cycle at their torque limit
     # (one 2 ms step at 3.92 N*m on ~1e-4 kg*m^2 overshoots by tens of degrees). Not in the spec.
     arm_armature: float = 0.01          # kg*m^2
+    # MuJoCo's soft contacts creep under a steady shear load: a cube pinched at mu 2.0 with 1-2 N slid down the
+    # pads ~1 cm/s and the grasp policy dropped it (plan 4 Task 6). The noslip pass removes the creep, like
+    # PhysX (training) and real rubber pads. With it the chain lifts 15.3-16.0 cm (README: 14.3-16.0). Not in the spec.
+    noslip_iterations: int = 10
 
 
 def _aruco_png(params: WorldParams, path: str) -> None:
@@ -122,6 +126,7 @@ class World:
         # PD with kv 40 on light links is unstable under the default (explicit) Euler integrator
         # (kv/I*dt ~ 8); implicitfast integrates actuator damping implicitly, like Isaac's PD drive.
         spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+        spec.option.noslip_iterations = params.noslip_iterations
 
         base = spec.body("base_link")
         base.pos, base.quat = BASE_POS, BASE_QUAT

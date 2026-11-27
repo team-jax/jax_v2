@@ -167,3 +167,9 @@ def test_powered_joint_settles_without_oscillation(world, joint, deg):
         world.step()
         worst = max(worst, abs(math.degrees(world.q()[joint]) - deg))
     assert worst < 1.0, (joint, worst)
+
+
+def test_noslip_enabled(world):
+    """Plan 4 Task 6: without the noslip pass MuJoCo's soft contacts let a pinched cube creep down the pads
+    (~1 cm/s at mu 2.0, 1-2 N squeeze) and the policy drops it; PhysX (training) and real pads do not creep."""
+    assert world.model.opt.noslip_iterations == 10

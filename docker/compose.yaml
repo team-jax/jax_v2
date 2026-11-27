@@ -2,6 +2,9 @@
 # dev  : the stack. Host network so the host's can0 / vcan0 is visible (configured on the host).
 #        X11 is passed through for rqt_image_view / RViz (host: xhost +local:docker).
 # sim  : MuJoCo simulator with a viewer window, on the host's vcan0 (host: sudo ip link add dev vcan0 type vcan).
+# dev/sim share the host IPC namespace: with host networking Fast DDS picks its shared-memory transport
+#        for peers on the same host, which fails between containers with separate /dev/shm (discovery
+#        works, data never arrives).
 # test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0 (headless).
 # Build artifacts live in the jax_build volume (/build), not in the repo.
 services:
@@ -11,6 +14,7 @@ services:
       dockerfile: Dockerfile
     image: jax:jazzy
     network_mode: host
+    ipc: host                     # Fast DDS shared-memory transport between dev and sim containers
     volumes:
       - ..:/ws
       - jax_build:/build
@@ -25,6 +29,7 @@ services:
   sim:
     image: jax:jazzy
     network_mode: host
+    ipc: host                     # see dev
     volumes:
       - ..:/ws
       - jax_build:/build

@@ -249,6 +249,15 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ### 5.5 `robot_service` [요구 + 세부 제안]
 
+> 체인 계산 구현: 계획 4(`src/jax_policy`, ROS 없음), 2026-11-27. **실물 미시험.**
+> - `Chain(tables, kin, policy, cube_pos, cube_yaw_deg).step(StepInput) -> StepOutput`: 한 번 = 60 Hz 한 스텝, 시간은 스텝 수 × 1/60 s. 출력은 14관절 목표각(Isaac 순서, rad, 문서 부호). 단계 `raise → settle(8.65 s 고정) → push(45스텝) → grasp → return → done`, 실패 `failed`.
+> - 큐브는 문서 월드 좌표로 받는다(`cube_pos`, 시작 때 yaw 1회). 놓는 범위(`reach_mask_v65`) 밖이면 생성할 때 거부한다.
+> - 쥐기 시작부터 10 s 안에 큐브가 4 cm 이상 0.5 s 들리지 않으면 `failed`("no lift"), 복귀 시작부터 5 s 안에 완료 조건이 안 되면(복귀 중 떨어뜨림) `failed`. 입력·정책 출력에 NaN이 있으면 `ChainError`.
+> - 모터로 보내는 목표는 관절마다 1 rad/s 넘게 바뀌지 않는다(README 5.3 학습 모터의 속도 한계). 가장자리 큐브의 밀어 넣기가 최대 2.3 rad/s를 내던 것을 막는다. 관측에는 제한 전 목표를 넣는다(학습과 같음).
+> - 시뮬레이터(jax_sim)는 MuJoCo no-slip을 켠다(`noslip_iterations = 10`, 2026-11-27 사용자 승인). 끄면 접촉이 하중에 밀려 큐브가 손에서 미끄러진다. 켠 상태에서 체인이 큐브 4곳 모두 완료, 15.3–16.0 cm 들어 올림(README 14.3–16.0 cm).
+> - 큐브를 못 보는 스텝(`cube_pos=None`)은 마지막 위치를 유지하고 속도 0, 연속 스텝 수를 `missing_steps`로 낸다. 몇 스텝에서 멈출지는 robot_service(계획 5)가 정한다(TODO #9).
+> - 숫자 확인: README 7.1 매듭값·7.3 Δ·8.1 θ와 관측 예시(0.01°/1e-6 안), 넘겨주기 기록 4개 순운동학(2 mm 안), ONNX ↔ TorchScript 기준 출력(5e-4 안).
+
 - 인터페이스: `/robot/grasp` **액션**(`jax_interfaces/action/Grasp`). **[요구: 액션, 2026-11-26]**
   - 체인이 약 15초 걸리므로 진행 단계를 피드백으로 보내고 중간 취소를 받는다.
   - 취소하면 마지막 목표를 유지하고 멈춘다.
