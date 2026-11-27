@@ -5,7 +5,9 @@ as the compose sim service runs it), can_node and finger_node (container default
 a command through finger_node stay on time:
 - /can/ak45/feedback (50 Hz timer): max gap between arrivals < 100 ms;
 - /can/pressure_raw (10 Hz STM frames, stamped at CAN reception): max reception -> arrival delay < 100 ms;
-- /finger/command -> /finger/command_result: every command answered, max latency < 100 ms.
+- /finger/command -> /finger/command_result: every command answered, max latency < 100 ms; no refusal from the
+  first accepted answer on. Warm-up probes refused before that ("can_node not connected") are DDS discovery between
+  finger_node and can_node, not a stall, and do not count.
 
 Measured 2026-11-27. Host-network demo: 330-400 ms gaps with the old all-SHM default, 38 ms with UDP. This test in
 the test container with the old default (docker/fastdds_shm.xml everywhere): feedback gap 348 ms, pressure delay
@@ -119,6 +121,7 @@ def test_join_storm_keeps_can_node_and_device_path_on_time(tmp_path):
         assert ros.wait(lambda: ros.cmd.get_subscription_count() > 0, 10.0)
 
         def accepted():                                  # finger_node has discovered can_node
+            # Probes sent before that are refused ("can_node not connected"); the check below skips them.
             key, _ = ros.send(10.0)
             return ros.wait(lambda: any((r.header.stamp.sec, r.header.stamp.nanosec) == key and r.accepted
                                         for _, r in list(ros.results)), 1.0)
@@ -160,8 +163,10 @@ def test_join_storm_keeps_can_node_and_device_path_on_time(tmp_path):
     fb_gap = max(b - a for a, b in zip(fb, fb[1:]))
     delays = [w - (m.header.stamp.sec + m.header.stamp.nanosec * 1e-9) for w, m in ros.pressure if t0_wall <= w <= t1_wall]
     answered = {(r.header.stamp.sec, r.header.stamp.nanosec): t for t, r in ros.results}
-    refused = [r.reason for _, r in ros.results if not r.accepted or list(r.sent_id) != [0]]
-    assert not refused, refused[:5]
+    connected = min(t for t, r in ros.results if r.accepted)       # first accepted answer: warm-up is over
+    refused = [(round(t - t0, 2), r.reason) for t, r in ros.results
+               if t >= connected and (not r.accepted or list(r.sent_id) != [0])]
+    assert not refused, f"refused after the path was connected (s from storm start, reason): {refused[:5]}"
     lost = [round(t - t0, 2) for key, t in sent if key not in answered]
     lat = [answered[key] - t for key, t in sent if key in answered]
     report = (f"feedback max gap {fb_gap * 1000:.0f} ms, pressure max delay {max(delays) * 1000:.0f} ms "
