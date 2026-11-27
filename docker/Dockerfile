@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-robot-state-publisher \
         ros-jazzy-urdfdom-py \
         ros-jazzy-pinocchio \
+        ros-jazzy-rviz2 \
         ros-jazzy-rqt-image-view \
         python3-pip \
         python3-opencv \

@@ -212,7 +212,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 | 필드 | 내용 |
 |---|---|
 | `header.stamp` | 영상 촬영 시각 |
-| `position` | 큐브 중심, **모델 README 문서 좌표(월드)**, m |
+| `position` | 큐브 중심, `header.frame_id` = **`base_link`**, m. 문서 좌표 변환은 robot_service가 한다(2026-11-27 정의) |
 | `yaw` | 세로축 회전, 위에서 보아 반시계 +, −45° – +45°로 접음 |
 | `valid`, `confidence` | 검출 성공 여부, 신뢰도 |
 
@@ -337,10 +337,10 @@ msg/PressureRaw.msg      header, uint8[] data                              (0x00
 
 ```
 msg/Pressure.msg         header, float32[6] adc01, float32[6] force_n     (finger_node가 발행)
-msg/CubeState.msg        header, geometry_msgs/Point position, float64 yaw_deg, bool valid, float32 confidence
+msg/CubeState.msg        header(base_link), geometry_msgs/Point position, float64 yaw_deg(±45 접음), bool valid, float32 confidence   [정의됨]
 srv/Init.srv             --- bool success, string message, float64[] ak45_preset_deg
 srv/SetPreset.srv        float64[] preset_deg (비면 현재 값 측정) --- bool success, string message
-action/Grasp.action      (목표 없음 또는 큐브 지정) --- bool success, string message, string handover_state_json --- string stage, float32 t
+action/Grasp.action      string cube_source(vision|sim_truth|manual), float64 dx_m, dy_m, yaw_deg --- bool success, string stage, string message, string handover_state_json --- string stage, float32 t, int32 missing_steps   [정의됨]
 ```
 
 ## 7. 실행 환경 (도커) [요구: ROS 2 Jazzy 컨테이너 / 세부 제안]

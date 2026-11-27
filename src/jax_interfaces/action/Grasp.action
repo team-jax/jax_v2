@@ -1,0 +1,20 @@
+# /robot/grasp (docs/ARCHITECTURE.md §5.5): run the grasp chain once, from the hanging pose after /init.
+# cube_source:
+#   "vision"    cube from /vision/cube (measured before the raise; also tracked during the grasp)
+#   "sim_truth" cube from /sim/truth/cube (simulator only)
+#   "manual"    cube at the model reference position (README 7.1: (-0.285, 0.26) in the document frame)
+#               + (dx_m, dy_m), yaw yaw_deg; no measurement during the grasp
+# dx_m, dy_m, yaw_deg are used only by "manual".
+string cube_source
+float64 dx_m
+float64 dy_m
+float64 yaw_deg
+---
+bool success
+string stage                 # last stage: done | failed | canceled | aborted
+string message
+string handover_state_json   # README 7.8 record when stage == done
+---
+string stage                 # raise | settle | push | grasp | return | done
+float32 t                    # chain time (s)
+int32 missing_steps          # consecutive control steps without a cube measurement

@@ -57,4 +57,5 @@ services:
 
 volumes:
   jax_build:
-    name: jax_build
+    # Parallel worktrees must not share one build tree: JAX_BUILD_VOLUME=jax_build_<lane> docker compose ...
+    name: ${JAX_BUILD_VOLUME:-jax_build}
