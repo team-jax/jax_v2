@@ -30,6 +30,7 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # 16 MB SHM segments: whole camera frames
     stdin_open: true
     tty: true
   sim:
@@ -49,12 +50,14 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # 16 MB SHM segments: whole camera frames
     command: >
       bash -c "scripts/build.sh && source /build/install/setup.bash && cd /tmp &&
                ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"
   test:
     image: jax:jazzy
     gpus: all                     # NVIDIA via nvidia-container-toolkit (MuJoCo / RViz rendering)
+    shm_size: 1gb                 # every DDS participant maps a 16 MB segment (docker/fastdds_shm.xml); default is 64 MB
     cap_add:
       - NET_ADMIN
     volumes:
@@ -66,6 +69,7 @@ services:
       - PYTEST_ADDOPTS=-p no:cacheprovider
       - ROS_DOMAIN_ID=77          # isolated from dev/sim running on the host network
       - NVIDIA_DRIVER_CAPABILITIES=all
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml
 
 volumes:
   jax_build:

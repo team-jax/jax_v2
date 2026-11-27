@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Fast DDS transports for every container (docker/compose.yaml FASTRTPS_DEFAULT_PROFILES_FILE).
+     The default shared-memory segment (512 KB) is smaller than one 848x480 rgb8 frame (1.2 MB), so camera frames
+     went over UDP loopback and ~30 % of the colour frames were lost (measured 2026-11-27: 63/90 delivered;
+     with this 16 MB segment 90/90). UDPv4 stays for peers on other hosts. -->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>shm_big</transport_id>
+        <type>SHM</type>
+        <segment_size>16777216</segment_size>
+        <maxMessageSize>4194304</maxMessageSize>
+      </transport_descriptor>
+      <transport_descriptor>
+        <transport_id>udp</transport_id>
+        <type>UDPv4</type>
+      </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="jax_runtime" is_default_profile="true">
+      <rtps>
+        <userTransports>
+          <transport_id>shm_big</transport_id>
+          <transport_id>udp</transport_id>
+        </userTransports>
+        <useBuiltinTransports>false</useBuiltinTransports>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>
