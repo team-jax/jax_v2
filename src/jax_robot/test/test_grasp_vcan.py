@@ -1,0 +1,409 @@
+"""robot_service /robot/grasp against the simulator + can_node + device nodes + init_service on vcan0
+(plan 5 Task 3; same stack as test_init_vcan.py, plus robot_service)."""
+import json
+import math
+import os
+import signal
+import subprocess
+import threading
+import time
+
+import pytest
+import rclpy
+from action_msgs.msg import GoalStatus
+from ament_index_python.packages import get_package_prefix
+from diagnostic_msgs.msg import DiagnosticArray
+from geometry_msgs.msg import PoseStamped
+from rclpy.action import ActionClient
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import JointState
+from std_srvs.srv import Trigger
+
+from jax_interfaces.action import Grasp
+from jax_interfaces.msg import Ak45Feedback, CubeState
+from jax_interfaces.srv import Init, SimReset
+
+IFACE = "vcan0"
+AK = ["shoulder_pitch_to_shoulder_roll", "shoulder_roll_to_shoulder_yaw", "shoulder_yaw_to_upper_arm",
+      "upper_arm_to_under_arm"]
+CUBE_Z = 0.760
+
+pytestmark = pytest.mark.skipif(not os.path.exists(f"/sys/class/net/{IFACE}"), reason="vcan0 not present")
+
+
+def exe(pkg, name):
+    return os.path.join(get_package_prefix(pkg), "lib", pkg, name)
+
+
+class Ros:
+    def __init__(self):
+        rclpy.init()
+        self.node = rclpy.create_node("test_grasp_client")
+        rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        self.msgs = {"status": [], "truth": [], "feedback": [], "cube": [], "can": []}
+        self.node.create_subscription(DiagnosticArray, "/can/status", self.msgs["can"].append, rel)
+        self.node.create_subscription(DiagnosticArray, "/sim/status", self.msgs["status"].append, rel)
+        self.node.create_subscription(JointState, "/sim/truth/joint_states", self.msgs["truth"].append, rel)
+        self.node.create_subscription(PoseStamped, "/sim/truth/cube", self.msgs["cube"].append, rel)
+        self.node.create_subscription(Ak45Feedback, "/can/ak45/feedback", self.msgs["feedback"].append,
+                                      qos_profile_sensor_data)
+        self.commands = []                       # (monotonic arrival, dev, JointState) of robot_service commands
+        for d in ("ak45", "finger", "servo"):
+            self.node.create_subscription(JointState, f"/{d}/command",
+                                          lambda m, d=d: self.commands.append((time.monotonic(), d, m)), rel)
+        self.action = ActionClient(self.node, Grasp, "/robot/grasp")
+        self.ex = SingleThreadedExecutor()
+        self.ex.add_node(self.node)
+        threading.Thread(target=self.ex.spin, daemon=True).start()
+
+    def wait(self, cond, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def call(self, typ, name, req, timeout=20.0):
+        c = self.node.create_client(typ, name)
+        assert c.wait_for_service(timeout_sec=15.0), name
+        f = c.call_async(req)
+        assert self.wait(f.done, timeout), name
+        return f.result()
+
+    def truth(self):
+        """Latest simulator joint angles, deg, by name."""
+        m = self.msgs["truth"][-1]
+        return {n: math.degrees(p) for n, p in zip(m.name, m.position)}
+
+    def cube_z(self):
+        return self.msgs["cube"][-1].pose.position.z
+
+    def close(self):
+        self.ex.shutdown()
+        self.node.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.fixture(scope="module")
+def ros():
+    r = Ros()
+    yield r
+    r.close()
+
+
+def stop(p):
+    if p.poll() is None:
+        p.send_signal(signal.SIGINT)
+        try:
+            p.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+@pytest.fixture
+def stack(ros):
+    for v in ros.msgs.values():
+        v.clear()
+    procs = {"sim": subprocess.Popen([exe("jax_sim", "sim_node"), "--ros-args", "-p", "seed:=1",
+                                      "-p", f"can_interface:={IFACE}"])}
+    assert ros.wait(lambda: len(ros.msgs["status"]) > 0, 20.0)
+    procs["can"] = subprocess.Popen([exe("jax_can", "can_node"), "--ros-args", "-p", f"can_interface:={IFACE}"])
+    for n in ("ak45_node", "finger_node", "servo_node"):
+        procs[n] = subprocess.Popen([exe("jax_devices", n)])
+    procs["rsp"] = subprocess.Popen(["ros2", "launch", "jax_description", "description.launch.py"])
+    procs["init"] = subprocess.Popen([exe("jax_robot", "init_service")])
+    procs["robot"] = subprocess.Popen([exe("jax_robot", "robot_service")])
+    assert ros.wait(lambda: len(ros.msgs["feedback"]) > 0, 10.0)
+    assert ros.action.wait_for_server(timeout_sec=20.0), "/robot/grasp action server"
+    # robot_service needs /can/status (2 Hz) and /sim/truth/cube before a goal; give its subscriptions the same
+    # chance the test node had
+    assert ros.wait(lambda: ros.msgs["can"] and ros.msgs["cube"], 10.0), "/can/status, /sim/truth/cube"
+    time.sleep(1.0)
+    yield procs
+    for p in reversed(list(procs.values())):
+        stop(p)
+
+
+def init(ros):
+    assert ros.wait(lambda: all(a < 0.1 for a in ros.msgs["feedback"][-1].age_s), 15.0), "AK45 feedback"
+    r = ros.call(Init, "/init", Init.Request(skip_table_check=True))
+    assert r.success, r.message
+    time.sleep(0.5)                      # device-node states reach robot_service
+    return r
+
+
+class Run:
+    """One goal: accepted flag, feedback list, result (None until it arrives)."""
+
+    def __init__(self, ros, source, dx=0.0, dy=0.0, yaw=0.0):
+        self.ros, self.fb, self.result, self.status, self.t_result = ros, [], None, None, None
+        g = Grasp.Goal(cube_source=source, dx_m=float(dx), dy_m=float(dy), yaw_deg=float(yaw))
+        f = ros.action.send_goal_async(g, feedback_callback=lambda m: self.fb.append(m.feedback))
+        assert ros.wait(f.done, 10.0), "goal response"
+        self.handle = f.result()
+        self.accepted = self.handle.accepted
+        if self.accepted:
+            self.handle.get_result_async().add_done_callback(self._done)
+
+    def _done(self, f):
+        self.t_result = time.monotonic()
+        self.status, self.result = f.result().status, f.result().result
+
+    def stage(self):
+        return self.fb[-1].stage if self.fb else None
+
+    def wait_stage(self, stage, timeout=20.0, min_t=0.0):
+        assert self.ros.wait(lambda: self.result is not None or (self.fb and self.fb[-1].stage == stage
+                                                                  and self.fb[-1].t >= min_t), timeout), \
+            (stage, self.stage())
+        assert self.result is None, (self.result.stage, self.result.message)
+
+    def wait_result(self, timeout=40.0):
+        assert self.ros.wait(lambda: self.result is not None, timeout), ("no result", self.stage())
+        return self.result
+
+
+def grasp(ros, source, dx=0.0, dy=0.0, yaw=0.0, cancel_after_stage=None):
+    run = Run(ros, source, dx, dy, yaw)
+    assert run.accepted
+    if cancel_after_stage:
+        run.wait_stage(cancel_after_stage)
+        run.handle.cancel_goal_async()
+    return run.wait_result(), run.fb
+
+
+def stages(fb):
+    out = []
+    for f in fb:
+        if not out or out[-1] != f.stage:
+            out.append(f.stage)
+    return out
+
+
+def max_motion_deg(ros, seconds, joints=None):
+    t0 = ros.truth()
+    joints = joints or list(t0)
+    worst, end = 0.0, time.monotonic() + seconds
+    while time.monotonic() < end:
+        t = ros.truth()
+        worst = max(worst, max(abs(t[j] - t0[j]) for j in joints))
+        time.sleep(0.02)
+    return worst
+
+
+# ------------------------------------------------------------------ full chain
+def test_grasp_sim_truth_reaches_done(stack, ros):
+    init(ros)
+    res, fb = grasp(ros, "sim_truth")
+    assert res.success and res.stage == "done", res.message
+    assert stages(fb) == ["raise", "settle", "push", "grasp", "return", "done"], stages(fb)
+    assert json.loads(res.handover_state_json)["cube_rise_m"] >= 0.04
+    assert ros.cube_z() - CUBE_Z >= 0.10                          # /sim/truth/cube: really held up at the L
+
+
+def test_grasp_manual_at_reference(stack, ros):
+    assert ros.call(SimReset, "/sim/reset", SimReset.Request(random_cube=False, x=-0.285, y=0.26, yaw_deg=0.0,
+                                                             seed=-1)).success
+    time.sleep(3.5)                                               # the limp arm settles after the power cycle
+    init(ros)
+    res, fb = grasp(ros, "manual")
+    assert res.success and res.stage == "done", res.message
+    assert ros.cube_z() - CUBE_Z >= 0.10
+
+
+def test_second_goal_without_reinit_aborts(stack, ros):
+    init(ros)
+    res, _ = grasp(ros, "sim_truth")
+    assert res.stage == "done", res.message
+    res2, fb2 = grasp(ros, "sim_truth")
+    assert not res2.success and res2.stage == "aborted" and "hanging pose" in res2.message, res2.message
+    assert fb2 == []
+
+
+# ------------------------------------------------------------------ refused before moving
+def test_vision_without_cube_aborts_before_moving(stack, ros):
+    init(ros)
+    before = ros.truth()
+    res, fb = grasp(ros, "vision")
+    assert not res.success and res.stage == "aborted" and "no cube" in res.message, res.message
+    assert fb == []
+    assert max_motion_deg(ros, 1.0, AK) < 0.5
+    assert all(abs(ros.truth()[j] - before[j]) < 0.5 for j in AK)
+
+
+def test_goal_before_init_aborts(stack, ros):
+    res, fb = grasp(ros, "sim_truth")
+    assert not res.success and res.stage == "aborted" and "armed" in res.message, res.message
+    assert fb == []
+
+
+def test_concurrent_goal_rejected(stack, ros):
+    init(ros)
+    first = Run(ros, "sim_truth")
+    assert first.accepted
+    first.wait_stage("raise")
+    second = Run(ros, "sim_truth")
+    assert not second.accepted
+    first.handle.cancel_goal_async()
+    assert first.wait_result().stage == "canceled"
+
+
+# ------------------------------------------------------------------ stops while running
+def commands_after(ros, t, settle=0.5):
+    """Commands that arrived after monotonic time t (waits `settle` s for stragglers)."""
+    time.sleep(settle)
+    return [(d, round(a - t, 3)) for a, d, _ in list(ros.commands) if a > t]
+
+
+def test_cancel_holds_pose(stack, ros):
+    init(ros)
+    run = Run(ros, "sim_truth")
+    run.wait_stage("push")
+    run.handle.cancel_goal_async()
+    res = run.wait_result()
+    assert not res.success and res.stage == "canceled", (res.stage, res.message)
+    assert commands_after(ros, run.t_result) == []                # final review #1/#8
+    assert max_motion_deg(ros, 1.0) < 1.0
+
+
+def test_estop_aborts(stack, ros):
+    init(ros)
+    run = Run(ros, "sim_truth")
+    assert run.accepted
+    run.wait_stage("raise", min_t=1.0)
+    assert ros.call(Trigger, "/can/estop", Trigger.Request()).success
+    t_call = time.monotonic()
+    res = run.wait_result(5.0)
+    assert not res.success and res.stage == "aborted", (res.stage, res.message)
+    assert run.t_result - t_call < 0.1, run.t_result - t_call
+    assert commands_after(ros, run.t_result) == []
+
+
+def test_device_node_lost_aborts(stack, ros):
+    init(ros)
+    run = Run(ros, "sim_truth")
+    assert run.accepted
+    run.wait_stage("raise", min_t=1.0)
+    stack["finger_node"].kill()
+    t_kill = time.monotonic()
+    res = run.wait_result(5.0)
+    assert not res.success and res.stage == "aborted" and "finger" in res.message, res.message
+    assert run.t_result - t_kill < 0.6, run.t_result - t_kill
+    assert commands_after(ros, run.t_result) == []
+
+
+def test_failure_after_success_keeps_its_reason(stack, ros):
+    """A goal that ends unsuccessfully after a successful one reports its own reason (rclpy forbids switching
+    the logger severity at one call site; that raised and became 'internal error')."""
+    init(ros)
+    res, _ = grasp(ros, "sim_truth")
+    assert res.stage == "done", res.message
+    assert ros.call(SimReset, "/sim/reset", SimReset.Request(random_cube=False, x=-0.285, y=0.26, yaw_deg=0.0,
+                                                             seed=-1)).success
+    time.sleep(3.5)                                               # the limp arm settles after the power cycle
+    init(ros)
+    res2, _ = grasp(ros, "sim_truth", cancel_after_stage="raise")
+    assert res2.stage == "canceled" and "internal error" not in res2.message, (res2.stage, res2.message)
+
+
+def test_vision_hidden_while_lifted_is_filled_from_the_hand(stack, ros):
+    """Live demo 2026-11-27: the hand hides the cube marker during grasp and lift. Here /vision/cube is the sim
+    truth (base_link), valid only while the cube is on the table (z < 0.765): once lifted every frame is
+    valid=false. robot_service must fill the cube from the fingertip + latched offset, or the rise check stays 0
+    and the chain ends 'no lift'."""
+    from jax_robot.grasp_logic import doc_to_base
+    pub = ros.node.create_publisher(CubeState, "/vision/cube", qos_profile_sensor_data)
+    stop_relay = threading.Event()
+
+    def relay():
+        while not stop_relay.is_set():
+            if ros.msgs["cube"]:
+                c = ros.msgs["cube"][-1]
+                p = c.pose.position
+                m = CubeState()
+                m.header.stamp, m.header.frame_id = c.header.stamp, "base_link"
+                b = doc_to_base([p.x, p.y, p.z])
+                m.position.x, m.position.y, m.position.z = (float(v) for v in b)
+                q = c.pose.orientation
+                m.yaw_deg = math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+                m.yaw_deg = (m.yaw_deg + 45.0) % 90.0 - 45.0
+                m.valid = p.z < CUBE_Z + 0.005
+                m.confidence = 1.0 if m.valid else 0.0
+                pub.publish(m)
+            time.sleep(1 / 30)
+
+    th = threading.Thread(target=relay, daemon=True)
+    th.start()
+    try:
+        init(ros)
+        res, fb = grasp(ros, "vision")
+        assert res.success and res.stage == "done", res.message
+        assert json.loads(res.handover_state_json)["cube_rise_m"] >= 0.04
+        assert ros.cube_z() - CUBE_Z >= 0.10                      # really held up at the L
+        assert max(f.missing_steps for f in fb) == 0              # hidden steps were filled, not missing
+    finally:
+        stop_relay.set()
+        th.join(1.0)
+
+
+def test_sigint_during_goal_exits(stack, ros):
+    """Final review #5: Ctrl-C while a goal runs must not hang robot_service."""
+    init(ros)
+    run = Run(ros, "sim_truth")
+    run.wait_stage("raise", min_t=0.5)
+    p = stack["robot"]
+    p.send_signal(signal.SIGINT)
+    try:
+        p.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        raise AssertionError("robot_service did not exit within 5 s of SIGINT during a goal")
+
+
+def test_tracking_abort_holds_measured_ak45(stack, ros):
+    """User decision 2026-11-27 (item 7): on a tracking abort robot_service sends ONE /ak45/command with the
+    measured AK45 angles, then nothing. ak45_node is replaced by a fake that accepts every command and reports
+    the elbow 15 deg away from what was sent once the goal runs (SimFault cannot stall a motor)."""
+    from jax_interfaces.msg import CommandResult
+    init(ros)
+    stop(stack["ak45_node"])
+    rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+    state_pub = ros.node.create_publisher(JointState, "/ak45/state", rel)
+    result_pub = ros.node.create_publisher(CommandResult, "/ak45/command_result", rel)
+    ros.node.create_subscription(JointState, "/ak45/command", lambda m: result_pub.publish(
+        CommandResult(header=m.header, target="ak45", accepted=True, sent_id=[1, 2, 3, 4], reason="")), rel)
+    lag = {"on": False}
+    measured = [0.0, 0.0, 0.0, 0.0]
+    stop_fake = threading.Event()
+
+    def fake_state():
+        while not stop_fake.is_set():
+            q = list(measured)
+            if lag["on"]:
+                q[3] = math.radians(15.0)
+            state_pub.publish(JointState(name=AK, position=q))
+            time.sleep(0.02)
+    th = threading.Thread(target=fake_state, daemon=True)
+    th.start()
+    try:
+        time.sleep(1.0)
+        run = Run(ros, "sim_truth")
+        assert run.accepted
+        run.wait_stage("raise")
+        lag["on"] = True
+        res = run.wait_result(5.0)
+        assert res.stage == "aborted" and "AK45 4 tracking" in res.message, (res.stage, res.message)
+        time.sleep(0.5)
+        ak = [(a, m) for a, d, m in list(ros.commands) if d == "ak45"]
+        last_t, last = ak[-1]
+        assert list(last.name) == AK
+        assert last.position[3] == pytest.approx(math.radians(15.0)) and list(last.position[:3]) == [0.0] * 3
+        assert commands_after(ros, last_t, settle=0.0) == []
+        assert not any(d != "ak45" and a > last_t for a, d, _ in list(ros.commands))
+    finally:
+        stop_fake.set()
+        th.join(1.0)

@@ -8,6 +8,7 @@ setup(
         ("share/ament_index/resource_index/packages", ["resource/jax_bringup"]),
         ("share/jax_bringup", ["package.xml"]),
         ("share/jax_bringup/launch", ["launch/sim.launch.py", "launch/robot.launch.py"]),
+        ("share/jax_bringup/rviz", ["rviz/jax.rviz"]),
     ],
     install_requires=["setuptools"],
     zip_safe=True,

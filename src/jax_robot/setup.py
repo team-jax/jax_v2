@@ -11,5 +11,9 @@ setup(
     install_requires=["setuptools"],
     zip_safe=True,
     tests_require=["pytest"],
-    entry_points={"console_scripts": ["init_service = jax_robot.init_service:main"]},
+    entry_points={"console_scripts": [
+        "init_service = jax_robot.init_service:main",
+        "robot_service = jax_robot.robot_service:main",
+        "joint_state_merger = jax_robot.joint_state_merger:main",
+    ]},
 )

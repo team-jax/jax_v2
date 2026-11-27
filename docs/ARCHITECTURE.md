@@ -266,6 +266,18 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - 큐브를 못 보는 스텝(`cube_pos=None`)은 마지막 위치를 유지하고 속도 0, 연속 스텝 수를 `missing_steps`로 낸다. 몇 스텝에서 멈출지는 robot_service(계획 5)가 정한다(TODO #9).
 > - 숫자 확인: README 7.1 매듭값·7.3 Δ·8.1 θ와 관측 예시(0.01°/1e-6 안), 넘겨주기 기록 4개 순운동학(2 mm 안), ONNX ↔ TorchScript 기준 출력(5e-4 안).
 
+> 노드 구현: 계획 5(`src/jax_robot/robot_service.py`, 판단 로직 `grasp_logic.py`), 시뮬레이터 위 통합 시험(2026-11-27). **실물 미시험.**
+> - **인터페이스:** 액션 `/robot/grasp`(`Grasp`: `cube_source` = `vision` | `sim_truth` | `manual`, manual만 `dx_m`, `dy_m`, `yaw_deg` 사용). 피드백 10 Hz(`stage`, `t`, `missing_steps`). 결과 `stage` = `done` | `failed`(체인 판정) | `canceled` | `aborted`(시작 조건·중단 조건), `done`이면 `handover_state_json`. 한 번에 목표 하나(실행 중 온 목표는 거절). `/robot/cube_marker`(`visualization_msgs/Marker`, `base_link`, 50 mm 상자): 체인이 쓰는 큐브 위치.
+> - **루프:** 60 Hz 타이머가 `Chain.step()` 한 번 → 14관절 목표를 `/ak45/command`(4), `/finger/command`(6), `/servo/command`(4)로 매 스텝 셋 다 보낸다. 체인 시간은 스텝 수라 타이머가 늦으면 움직임만 느려진다. 좌표: `CubeState`(`base_link`) → 문서 좌표 `p_doc = Rz(−π/2)·p_base + (0, 0.01, −0.005)`; `/sim/truth/cube`는 문서 좌표 그대로. yaw는 ±45°로 접는다.
+> - **송신 확인:** 명령마다 `/{dev}/command_result`가 `accepted=True`이고 `sent_id`가 그 장치의 id 전부(ak45 1–4, finger 0–5, servo 6–9)여야 한다. 아니거나 0.5 s 안에 결과가 없으면 중단.
+> - **큐브 출처:** `vision` — 새 `valid` 프레임은 그 스탬프와 함께, 새 프레임이 없으면 마지막 `valid` 프레임을 원래 스탬프 그대로 다시 넣고, 가장 최근 프레임이 `valid=false`이거나 마지막 `valid` 프레임이 0.5 s보다 오래되면 "못 봄"(`None`). **손에 가려진 동안 메우기**(2026-11-27 사용자 승인, 라이브 시연에서 잡고 드는 동안 마커가 3.5–7 s 가려져 정책이 책상 위 위치를 보고 큐브를 놓침): 손이 쥔 상태(README 7.8: 엄지 + 손가락 1·2 중 하나 ≥ 0.3 N)에서 본 `valid` 프레임마다 `오프셋 = 측정 큐브 − 손끝 중점(보낸 목표 순운동학)`을 잡고, 못 보는 동안 쥐고 있으면 `손끝 중점 + 오프셋`을 측정으로 넣는다(스탬프 = 마지막 프레임 스탬프 + 그 뒤 체인 시간, `missing_steps`는 늘지 않음). 새 `valid` 프레임이 오면 늘 그것을 쓴다. 쥐지 않았거나 오프셋이 없으면 `None`. `sim_truth` — `/sim/truth/cube` 최신값(시뮬레이터 전용). `manual` — 기준 (−0.285, 0.26) + (dx, dy), z 0.760; 엄지와 손가락 1·2 중 하나가 0.3 N 이상(README 7.8의 쥠 조건, 손가락 1은 가볍게 닿는 일이 잦다) 된 첫 스텝에 `오프셋 = 큐브 − 손끝 중점(보낸 목표 순운동학)`을 잡고 그 뒤로는 손끝 중점 + 오프셋(손에 붙어 움직인다고 가정, 임시, 카메라 없을 때의 대안, [TODO](TODO.md) #13). manual 스탬프는 체인 시간.
+> - **시작 조건**(어기면 아무것도 보내지 않고 `aborted`): `/can/status` 수신·OK/WARN·`armed=true`·`estop=false`; 0.5 s 이내의 `/ak45/state`; 14관절(AK45 측정, 서보 마지막 보낸 값)이 모두 0에서 3° 이내(늘어뜨린 자세 — 완료 뒤 다시 잡으려면 팔을 늘어뜨리고 `/init`부터); 0.5 s 이내의 `/finger/pressure`; 큐브(`vision`: 0.5 s 이내 `valid`, `sim_truth`: 0.5 s 이내 메시지, `manual`·전부: `reach_mask_v65` 안).
+> - **중단 조건**(그 틱부터 더 보내지 않음 → can_node가 마지막 AK45 목표를 재송신, 서보는 마지막 PWM 유지 = 그 자리 유지): 취소 → `canceled`; `/can/status` ERROR·`estop`·`armed≠true`, 명령 거부·결과 없음(0.5 s), AK45 추종 |측정 − 보낸 목표| > 10°가 0.5 s, 압력 0.5 s 넘게 없음, `ChainError`, raise·settle·push 단계에서 큐브 못 봄 120스텝(2 s) 초과 → `aborted`. grasp·return에서는 가림이 정상이라 체인 자체 시한(10 s / 5 s)에 맡긴다(TODO #9).
+> - **사용자 결정(2026-11-27):** ① AK45 송신 누락 허용: `/ak45/command_result`에서 id가 "id N: tx dropped (resend will retry)"로 빠진 경우(can_node가 목표를 저장하고 10 Hz로 재송신)는 모터마다 **연속 3틱까지** 넘기고 4틱째에 중단("ak45 N: tx dropped 4 ticks in a row"). 다른 이유로 빠진 AK45 id, 빠진 손가락·서보 id(재송신 없음)는 바로 중단. ② 추종 감시로 중단할 때만 `/ak45/state`의 **측정 각도로 `/ak45/command` 한 번**을 보내 AK45를 그 자리에 세운 뒤 멈춘다(같은 잠금 안에서 보내 이것이 마지막 명령). 다른 중단(취소, 비상정지, 거부 …)은 마지막 목표 유지 그대로.
+> - **최종 리뷰 수정(2026-11-27):** 결과 콜백이 끝낸 뒤 틱이 한 번 더 보내지 않도록 송신은 실행 잠금 안에서 결과 여부를 확인; 한 번에 하나 잠금은 execute에서 잡음(ACCEPT 뒤 execute가 안 불려도 새지 않음); `/vision/cube`의 `frame_id`가 `base_link`가 아니면 `valid=false`로 봄; 시작할 때 `/can/status`가 1.5 s 이내이고 `ak45_1`–`ak45_4`가 모두 `None`이어야 함; 종료(Ctrl-C) 때 실행 중인 목표를 "shutting down"으로 끝냄.
+> - **RViz:** `joint_state_merger`가 `/ak45|finger|servo/state`를 14관절 `/joint_states`(30 Hz, 안 온 관절 0)로 합쳐 `robot_state_publisher` → TF → RViz2 RobotModel(`/robot_description`). `rviz:=true`로 `jax_bringup/rviz/jax.rviz`(Fixed Frame `base_link`, RobotModel, TF, 컬러 영상 `/camera/camera/color/image_raw`, 큐브 마커).
+> - **시뮬 시험에서 본 것:** 호스트 CPU가 바쁠 때(부하 13–21/16코어) 시뮬레이터(Python)의 AK45 피드백이 0.2–1.5 s 끊겨 can_node의 200 ms 감시가 AK45를 막는다(`NoFeedback`) → `/init` 실패·잡기 중단. 안전 동작으로는 맞다. `manual` 출처는 처음 계획대로 "세 손가락 모두"에 걸었을 때 손가락 1이 0.3 N 아래에 머무는 동안 실제 큐브가 이미 들려 추정이 약 3 cm 늦었고 정책이 큐브를 놓쳤다(1/3 성공) → 쥠 조건을 README 7.8로 바꾼 뒤 5/5.
+
 - 인터페이스: `/robot/grasp` **액션**(`jax_interfaces/action/Grasp`). **[요구: 액션, 2026-11-26]**
   - 체인이 약 15초 걸리므로 진행 단계를 피드백으로 보내고 중간 취소를 받는다.
   - 취소하면 마지막 목표를 유지하고 멈춘다.
@@ -380,6 +392,14 @@ docs/ARCHITECTURE.md
 - 시험: `scripts/docker.sh test scripts/test.sh` — 테스트 컨테이너의 자체 네트워크에 `vcan0`를 만들어 시험한다(호스트 네트워크는 건드리지 않음). v1처럼 가짜 AK45(피드백 50 Hz)를 쓴다.
 - `docker/compose.yaml`(compose v2): `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`(시험, 헤드리스), `... run --rm dev bash`(스택), `... up sim`(MuJoCo 시뮬레이터 + 뷰어 창, 호스트 vcan0). 시뮬레이터 사용법은 `docs/superpowers/specs/2026-11-26-mujoco-sim-design.md` §6.
 - 런치: `ros2 launch jax_bringup sim.launch.py`(vcan0, 시뮬레이터용) / `robot.launch.py`(can0, 실물). compose가 없는 PC에서는 `scripts/docker.sh`로 같은 일을 한다.
+  - 두 런치 모두 can_node, 장치 노드 3개, robot_state_publisher, `init_service`, `robot_service`, `joint_state_merger`를 띄운다. `rviz:=true`면 RViz2도(dev 컨테이너, X11: 호스트에서 `xhost +local:docker`).
+  - 잡기 한 번(시뮬레이터, 팔이 늘어진 상태에서):
+    ```
+    ros2 launch jax_bringup sim.launch.py rviz:=true
+    ros2 service call /init jax_interfaces/srv/Init '{skip_table_check: false}'
+    ros2 action send_goal --feedback /robot/grasp jax_interfaces/action/Grasp '{cube_source: sim_truth}'
+    ```
+    카메라로 잡으려면 `cube_source: vision`(vision_node 필요), 카메라 없이 기준 위치에 놓았으면 `'{cube_source: manual, dx_m: 0.0, dy_m: 0.0, yaw_deg: 0.0}'`. 취소는 `send_goal` 창에서 Ctrl-C. 다시 잡으려면 팔을 늘어뜨리고(`/sim/reset` 또는 실물에서 사람 손) `/init`부터.
 
 ## 8. 안전 규칙 요약
 
