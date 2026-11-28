@@ -514,5 +514,6 @@ docs/ARCHITECTURE.md
 | 12 | DDS 전송 (2026-11-27) | UDPv4 기본, 공유 메모리는 카메라 영상 길(영상 내는 쪽 + vision_node)만. 컨테이너 시작 때 `fastdds shm clean` (§7.1) |
 | 13 | 밀어 넣기 (2026-11-27) | 60스텝 = 1.0 s(`chain.PUSH_MOVE`, README 30스텝). 모터 목표 1 rad/s 제한은 그대로 (§5.5) |
 | 14 | 시뮬 접촉 (2026-11-27) | MuJoCo `noslip_iterations = 10`, 손가락–큐브 condim 4 · torsion 0.005 m · μ 2.0(고무 큐브의 면 접촉) (§5.5) |
+| 15 | AK45 2 회전 방향 (2026-11-28) | `joints.yaml` AK45_2 `sign: -1`. 팀에서 "2번 모터가 실물과 반대"라고 전함(사용자 2026-11-28), 모델 README 5.1(원본 URDF_1109 대비 Isaac 1 = 어깨 롤만 부호 반대)과도 맞는다. 장치 노드와 시뮬레이터가 같은 표를 쓰므로 시뮬 동작은 그대로다. 나머지 모터와 함께 실물에서 확인(HANDOFF A3, TODO #6) |
 
 정해지지 않은 것은 [`docs/TODO.md`](TODO.md)로 분리했다.

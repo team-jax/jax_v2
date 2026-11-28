@@ -81,7 +81,8 @@ def test_feedback_bytes(table):
 
 def test_joint_limit_clamps_target(table):
     e = emu(table, {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0})
-    e.on_frame(*cmd(2, 80.0), now=0.0)      # AK45_2 limit 0..50 deg
+    # joint 80 deg (past the AK45_2 limit 0..50 deg), as a motor angle: the table's sign applies (AK45_2 is -1)
+    e.on_frame(*cmd(2, table.by_motor("ak45", 2).sign * 80.0), now=0.0)
     q = dict(ALL0, shoulder_roll_to_shoulder_yaw=math.radians(50))
     e.step(0.01, 0.01, q)
     assert abs(e.targets()["shoulder_roll_to_shoulder_yaw"] - math.radians(50)) < 1e-9

@@ -6,7 +6,7 @@
 # limit of a servo joint is also cut to what servo 0-180 deg can reach (jax_common.joints).
 ak45:
   - {id: 1, name: AK45_1, joint: shoulder_pitch_to_shoulder_roll, isaac: 0, sign: 1, limit_deg: [-45, 45]}
-  - {id: 2, name: AK45_2, joint: shoulder_roll_to_shoulder_yaw,   isaac: 1, sign: 1, limit_deg: [0, 50]}
+  - {id: 2, name: AK45_2, joint: shoulder_roll_to_shoulder_yaw,   isaac: 1, sign: -1, limit_deg: [0, 50]}  # reversed on the real robot (team report 2026-11-28; matches model README 5.1: Isaac 1 is the one flipped vs URDF_1109). Confirm in HANDOFF A3
   - {id: 3, name: AK45_3, joint: shoulder_yaw_to_upper_arm,       isaac: 2, sign: 1, limit_deg: [-90, 240]}
   - {id: 4, name: AK45_4, joint: upper_arm_to_under_arm,          isaac: 3, sign: 1, limit_deg: [-100, 100]}
 servo:
