@@ -1,0 +1,208 @@
+// JAX dashboard: one WebSocket (state in, commands out), the desk view overlay, buttons.
+import { View3D } from './view3d.js';
+
+const $ = (id) => document.getElementById(id);
+const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
+const PRESSURE_FULL_N = 3.0;            // bar height 100 %
+const LOST_AFTER_MS = 1500;             // no state for this long -> connection lost (server sends 15 Hz)
+const REPLY_MS = 4000;
+
+const clientId = (() => {               // kept across reconnects of this tab: the server cancels a grasp
+  const fresh = () => Math.random().toString(36).slice(2) + Date.now().toString(36);   // only if it stays gone
+  try {
+    let id = sessionStorage.getItem('jax_client');
+    if (!id) { id = fresh(); sessionStorage.setItem('jax_client', id); }
+    return id;
+  } catch (e) { return fresh(); }
+})();
+
+let ws = null, lastMsg = 0, lost = true, st = null, source = 'vision', replyTimer = 0;
+let lastStage = '';                     // last stage seen while running (a failed result names no stage)
+const busy = new Set();                 // commands waiting for their reply
+const view3d = new View3D($('view3d'));
+
+// ------------------------------------------------------------------ connection
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?client=${clientId}`);
+  ws.onopen = () => { lastMsg = performance.now(); };
+  ws.onmessage = (e) => {
+    lastMsg = performance.now();
+    const m = JSON.parse(e.data);
+    if (m.type === 'state') { setLost(false); render(m); }
+    else if (m.type === 'reply') showReply(m);
+  };
+  ws.onclose = () => { setLost(true); setTimeout(connect, 1000); };
+}
+
+setInterval(() => {
+  if (ws && ws.readyState === WebSocket.OPEN && performance.now() - lastMsg > LOST_AFTER_MS) ws.close();
+  if (!ws || ws.readyState !== WebSocket.OPEN) setLost(true);
+}, 250);
+
+function setLost(v) {
+  if (v === lost) return;
+  lost = v;
+  document.body.classList.toggle('lost', v);
+  $('stop').classList.toggle('down', v);
+  if (v) busy.clear();
+  else $('video').src = '/video.mjpg?' + Date.now();        // the old stream died with the server / link
+}
+
+function send(cmd) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(JSON.stringify(cmd));
+  busy.add(cmd.cmd);
+  if (st) render(st);
+  return true;
+}
+
+// ------------------------------------------------------------------ buttons
+$('stop').addEventListener('click', () => send({ cmd: 'stop' }));
+$('reset').addEventListener('click', () => send({ cmd: 'reset' }));
+$('init').addEventListener('click', () => send({ cmd: 'init' }));
+$('cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
+$('grasp').addEventListener('click', () => {
+  const cmd = { cmd: 'grasp', source };
+  lastStage = '';
+  if (source === 'manual') for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
+  send(cmd);
+});
+for (const el of $('source').children) el.addEventListener('click', () => setSource(el.dataset.v));
+
+function setSource(v) {
+  source = v;
+  for (const el of $('source').children) el.classList.toggle('on', el.dataset.v === v);
+  $('manual').hidden = v !== 'manual';
+}
+
+function showReply(m) {
+  if (m.cmd === 'grasp_result') busy.delete('grasp');
+  else busy.delete(m.cmd);
+  const el = $('reply');
+  // a grasp result message already starts with its stage ("done: cube held up ...")
+  el.textContent = m.cmd === 'grasp_result' ? (m.message || m.stage) : m.message ? `${m.cmd}: ${m.message}` : m.cmd;
+  el.className = 'reply ' + (m.ok ? 'ok' : 'bad');
+  clearTimeout(replyTimer);
+  replyTimer = setTimeout(() => { el.textContent = ''; el.className = 'reply'; }, REPLY_MS);
+  if (st) render(st);
+}
+
+// ------------------------------------------------------------------ state -> page
+const num = (v, d) => {                 // typographic minus; no "-0.0"
+  const t = v.toFixed(d);
+  return (/^-0(\.0*)?$/.test(t) ? t.slice(1) : t).replace('-', '−');
+};
+function dot(el, cls) { el.querySelector('i').className = cls; }
+
+function render(s) {
+  st = s;
+  const real = s.mode !== 'SIM';
+  document.body.classList.toggle('real', real);
+  if (real && source === 'sim_truth') setSource('vision');
+  const mode = $('d-mode');
+  mode.querySelector('span').textContent = s.mode;
+  dot(mode, real ? 'warn' : 'ok');
+
+  const can = s.can;
+  dot($('d-can'), s.stale.can || can.level === 'none' || can.level === 'error' ? 'bad'
+    : can.level === 'warn' ? 'warn' : 'ok');
+  dot($('d-armed'), s.stale.can ? '' : can.estop ? 'bad' : can.armed ? 'ok' : '');
+  const g = s.grasp;
+  if (g.running) lastStage = g.stage;
+  dot($('d-grasp'), g.running ? 'warn' : !g.last ? '' : g.last.success ? 'ok'
+    : g.last.stage === 'canceled' ? 'warn' : 'bad');
+
+  const armed = !s.stale.can && can.armed && !can.estop;
+  const mark = $('init-mark');
+  mark.textContent = busy.has('init') ? '…' : armed ? '✓' : '';
+  mark.className = busy.has('init') ? 'warn' : 'ok';
+  const graspBusy = g.running || busy.has('grasp');
+  $('init').disabled = graspBusy || busy.has('init');
+  $('reset').disabled = graspBusy || busy.has('reset');
+  $('grasp').disabled = graspBusy;
+  $('cancel').disabled = !graspBusy;
+  for (const id of ['init', 'reset', 'grasp', 'cancel']) $(id).classList.toggle('busy', busy.has(id));
+
+  // stage bar: raise settle push grasp return done
+  const segs = $('stage').children;
+  const at = STAGES.indexOf(g.running ? g.stage : lastStage);
+  const failed = !g.running && g.last && !g.last.success;
+  const done = !g.running && g.last && g.last.success;
+  for (let i = 0; i < segs.length; i++) {
+    segs[i].className = done ? 'd' : !g.running && !failed ? ''
+      : i < at ? 'd' : i === at ? (failed ? 'f' : 'n') : '';
+  }
+  $('stage-name').textContent = g.running ? g.stage : g.last ? g.last.stage : '';
+  $('stage-t').textContent = g.running || g.last ? `${g.t.toFixed(1)} s` : '';
+
+  // footer: AK45 tiles and pressure
+  for (const tile of document.querySelectorAll('footer [data-ak]')) {
+    const i = +tile.dataset.ak, v = s.ak45_deg[i], blk = can.motors[String(i + 1)];
+    tile.querySelector('span').textContent = v === null || v === undefined ? '—' : `${num(v, 1)}°`;
+    tile.classList.toggle('stale', s.stale.ak45);
+    const sm = tile.querySelector('small');
+    sm.className = s.stale.can || !blk ? '' : blk === 'None' ? 'ok'
+      : blk === 'NotArmed' ? '' : blk === 'NeedsRearm' ? 'warn' : 'bad';
+    sm.title = blk || '';
+  }
+  const p = $('pressure');
+  p.classList.toggle('grip', s.grip);
+  p.classList.toggle('stale', s.stale.pressure);
+  [...p.children].forEach((bar, i) => {
+    const f = s.pressure_n[i] || 0;
+    bar.style.height = `${Math.max(4, Math.min(100, (f / PRESSURE_FULL_N) * 100))}%`;
+    bar.title = `${f.toFixed(2)} N`;
+  });
+
+  // desk view: tag + overlay
+  const c = s.cube;
+  $('cube-tag').innerHTML = c.valid
+    ? `<b>(${num(c.x, 3)}, ${num(c.y, 3)})</b> · ${num(c.yaw, 1)}° · <span style="color:var(--ok)">●</span>`
+    : (s.camera ? '<span style="color:var(--dim)">●</span>' : '');
+  drawOverlay(s);
+  view3d.update(s);
+}
+
+// ------------------------------------------------------------------ overlay: cube top faces on the image
+function rotate(q, v) {                 // quaternion (x, y, z, w) * v
+  const [x, y, z, w] = q, [a, b, c] = v;
+  const ix = w * a + y * c - z * b, iy = w * b + z * a - x * c, iz = w * c + x * b - y * a, iw = -x * a - y * b - z * c;
+  return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x];
+}
+const yawQuat = (deg) => { const h = deg * Math.PI / 360; return [0, 0, Math.sin(h), Math.cos(h)]; };
+
+function topFace(p, q, half) {
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+    const r = rotate(q, [sx * half, sy * half, half]);
+    return [p[0] + r[0], p[1] + r[1], p[2] + r[2]];
+  });
+}
+
+function drawOverlay(s) {
+  const svg = $('overlay'), img = $('video'), cp = s.camera_pose;
+  const W = svg.clientWidth, H = svg.clientHeight;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  if (!cp || !cp.K || !s.camera || !img.naturalWidth) { svg.innerHTML = ''; return; }
+  const K = cp.K, nw = img.naturalWidth, nh = img.naturalHeight;
+  const k = Math.min(W / nw, H / nh), ox = (W - nw * k) / 2, oy = (H - nh * k) / 2, toImg = nw / K.w;
+  const qi = [-cp.q[0], -cp.q[1], -cp.q[2], cp.q[3]];         // base -> optical
+  const project = (pt) => {
+    const o = rotate(qi, [pt[0] - cp.p[0], pt[1] - cp.p[1], pt[2] - cp.p[2]]);
+    if (o[2] <= 0.05) return null;
+    return [ox + (K.fx * o[0] / o[2] + K.cx) * toImg * k, oy + (K.fy * o[1] / o[2] + K.cy) * toImg * k];
+  };
+  const poly = (pts, color) => {
+    const px = pts.map(project);
+    if (px.some((v) => !v)) return '';
+    return `<polygon points="${px.map((v) => v.join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="2"/>`;
+  };
+  const half = view3d.cubeHalf;
+  let out = '';
+  if (s.cube.valid && s.cube.base) out += poly(topFace(s.cube.base, yawQuat(s.cube.yaw), half), 'var(--ok)');
+  if (s.cube_used) out += poly(topFace(s.cube_used.p, s.cube_used.q, half), '#ff9a2e');
+  svg.innerHTML = out;
+}
+
+$('video').src = '/video.mjpg';
+connect();

@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>jax_web</name>
+  <version>0.1.0</version>
+  <description>web_node: browser dashboard (state, desk camera, 3D view, STOP / reset / init / grasp / cancel)</description>
+  <maintainer email="noreply@example.com">jax</maintainer>
+  <license>Proprietary</license>
+  <exec_depend>jax_robot</exec_depend>
+  <exec_depend>jax_description</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>jax_interfaces</exec_depend>
+  <exec_depend>jax_common</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
+  <exec_depend>jax_sim</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- aiohttp: pip in docker/Dockerfile (pinned) -->
+  <test_depend>jax_can</test_depend>
+  <test_depend>jax_devices</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

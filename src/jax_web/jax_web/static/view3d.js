@@ -1,0 +1,173 @@
+// 3D view in base_link (z up): the robot from /robot.urdf moved by state.joints, the table (/scene.json), the seen
+// cube (green), the cube the chain uses (orange) and the camera's view pyramid (TF + camera_info).
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import URDFLoader from '/static/vendor/urdf-loader/URDFLoader.js';
+
+const FRUSTUM_M = 1.0;                  // pyramid depth along the optical axis
+const GREEN = 0x35c27a, ORANGE = 0xff9a2e, BLUE = 0x5aa2ff;
+
+// The arm's parts are near-black (diffuse 0.1): lifted to mid grey so they read on the dark background.
+function lighten(root) {
+  const hsl = {};
+  root.traverse((o) => {
+    for (const m of [].concat(o.material || [])) {
+      if (m.color && m.color.getHSL(hsl).l < 0.3) m.color.setHSL(hsl.h, hsl.s, 0.38);
+    }
+  });
+}
+
+export class View3D {
+  constructor(el) {
+    this.el = el;
+    this.cubeHalf = 0.025;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setClearColor(0x17191c);
+    el.appendChild(this.renderer.domElement);
+
+    const scene = this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(40, 1, 0.02, 20);
+    this.camera.up.set(0, 0, 1);
+    this.camera.position.set(1.35, -1.55, 1.75);
+    scene.add(new THREE.HemisphereLight(0xdde3ea, 0x2a2d33, 2.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    sun.position.set(1.5, -1.0, 3.0);
+    scene.add(sun);
+    const grid = new THREE.GridHelper(3, 30, 0x2a2e34, 0x202328);
+    grid.rotation.x = Math.PI / 2;      // XY plane, floor
+    scene.add(grid);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.set(0.0, -0.35, 0.75);
+    this.controls.update();
+    this.controls.addEventListener('change', () => this.draw());
+
+    this.seen = this.cube(GREEN);
+    this.used = this.cube(ORANGE);
+    this.frustum = new THREE.LineSegments(new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: BLUE, transparent: true, opacity: 0.7 }));
+    this.frustum.visible = false;
+    scene.add(this.frustum);
+    this.frustumKey = '';
+    this.robot = null;
+
+    new ResizeObserver(() => this.resize()).observe(el);
+    this.resize();
+    this.loadScene();
+    this.loadRobot();
+  }
+
+  cube(color) {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color, transparent: true, opacity: 0.85 }));
+    box.visible = false;
+    this.scene.add(box);
+    return box;
+  }
+
+  async loadScene() {
+    try {
+      const s = await (await fetch('/scene.json')).json();
+      this.cubeHalf = s.cube_m / 2;
+      for (const b of [this.seen, this.used]) b.scale.setScalar(s.cube_m);
+      if (s.table) {
+        const [hx, hy, hz] = s.table.half;
+        const t = new THREE.Mesh(new THREE.BoxGeometry(2 * hx, 2 * hy, 2 * hz),
+          new THREE.MeshStandardMaterial({ color: 0x2b2f35, roughness: 0.9 }));
+        t.position.set(...s.table.center);
+        this.scene.add(t);
+      }
+    } catch (e) { /* no table drawn */ }
+    this.draw();
+  }
+
+  async loadRobot() {
+    try {
+      const text = await (await fetch('/robot.urdf')).text();
+      const manager = new THREE.LoadingManager();
+      manager.onLoad = () => this.draw();
+      const loader = new URDFLoader(manager);
+      loader.loadMeshCb = (path, mgr, done) => {
+        if (/\.dae$/i.test(path)) {
+          // URDF meshes are in their link frame: undo ColladaLoader's Z_UP -> Y_UP turn (vertex data unchanged)
+          new ColladaLoader(mgr).load(path, (dae) => { dae.scene.rotation.set(0, 0, 0); lighten(dae.scene); done(dae.scene); },
+            undefined, (err) => done(null, err));
+        } else if (/\.stl$/i.test(path)) {
+          new STLLoader(mgr).load(path, (g) => done(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x9aa3ad }))),
+            undefined, (err) => done(null, err));
+        } else {
+          done(null, new Error('no loader: ' + path));
+        }
+      };
+      this.robot = loader.parse(text);
+      this.scene.add(this.robot);
+      if (this.joints) this.update({ joints: this.joints });
+    } catch (e) { /* the rest of the scene still shows */ }
+  }
+
+  resize() {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.draw();
+  }
+
+  update(s) {
+    if (s.joints) {
+      this.joints = s.joints;
+      if (this.robot) for (const [name, v] of Object.entries(s.joints)) {
+        const j = this.robot.joints[name];
+        if (j) j.setJointValue(v);
+      }
+    }
+    if (s.cube) {
+      const c = s.cube;
+      this.seen.visible = !!(c.valid && c.base);
+      if (this.seen.visible) {
+        this.seen.position.set(...c.base);
+        this.seen.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), c.yaw * Math.PI / 180);
+      }
+    }
+    if ('cube_used' in s) {
+      this.used.visible = !!s.cube_used;
+      if (s.cube_used) {
+        this.used.position.set(...s.cube_used.p);
+        this.used.quaternion.set(...s.cube_used.q);
+      }
+    }
+    if ('camera_pose' in s) this.updateFrustum(s.camera_pose);
+    this.draw();
+  }
+
+  updateFrustum(cp) {
+    if (!cp || !cp.K) { this.frustum.visible = false; return; }
+    const key = JSON.stringify(cp);
+    if (key === this.frustumKey) return;
+    this.frustumKey = key;
+    const K = cp.K, d = FRUSTUM_M;
+    const corners = [[0, 0], [K.w, 0], [K.w, K.h], [0, K.h]].map(([u, v]) =>
+      new THREE.Vector3((u - K.cx) / K.fx * d, (v - K.cy) / K.fy * d, d));   // optical: x right, y down, z ahead
+    const o = new THREE.Vector3();
+    const pts = [];
+    for (let i = 0; i < 4; i++) pts.push(o, corners[i], corners[i], corners[(i + 1) % 4]);
+    this.frustum.geometry.dispose();
+    this.frustum.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    this.frustum.position.set(...cp.p);
+    this.frustum.quaternion.set(...cp.q);
+    this.frustum.visible = true;
+  }
+
+  draw() {
+    if (this.pending) return;
+    this.pending = true;
+    requestAnimationFrame(() => {
+      this.pending = false;
+      this.renderer.render(this.scene, this.camera);
+    });
+  }
+}

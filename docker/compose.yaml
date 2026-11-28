@@ -13,6 +13,11 @@
 # GPU  : dev/sim/test run with the NVIDIA GPU (host: nvidia-container-toolkit + `nvidia-ctk runtime configure`).
 #        Rendering in software (llvmpipe) took ~12 cores and starved the simulator's 50 Hz CAN feedback.
 # test : own network namespace + NET_ADMIN so scripts/test.sh can create vcan0 (headless).
+# web  : the dashboard (src/jax_web web_node) on http://<robot PC>:8080, beside sim/dev or the real stack:
+#        `docker compose -f docker/compose.yaml up web` (after the build in the sim/dev container has finished).
+#        Host network (LAN port) + host IPC and the SHM profile: it takes the camera image like vision_node.
+#        JAX_XACRO_ARGS: the stack's jax.urdf.xacro arguments when they are not the defaults ("k:=v k2:=v2").
+#        web_node runs as PID 1 (exec), so `docker compose stop web` reaches its SIGTERM handler.
 # Build artifacts live in the jax_build volume (/build), not in the repo.
 services:
   dev:
@@ -62,6 +67,22 @@ services:
     command: >
       bash -c "scripts/build.sh && source /build/install/setup.bash && cd /tmp &&
                ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"
+  web:
+    image: jax:jazzy
+    network_mode: host
+    ipc: host                     # camera frames over Fast DDS shared memory (see dev)
+    volumes:
+      - ..:/ws
+      - jax_build:/build
+    working_dir: /ws
+    entrypoint: ["/ws/docker/entrypoint.sh"]
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+      - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # takes the camera image: 16 MB SHM segments
+      - JAX_XACRO_ARGS=${JAX_XACRO_ARGS:-}                           # web_node's 3D model = the stack's
+    command: >
+      bash -c "scripts/build.sh && source /build/install/setup.bash &&
+               exec /build/install/jax_web/lib/jax_web/web_node"
   test:
     image: jax:jazzy
     gpus: all                     # NVIDIA via nvidia-container-toolkit (MuJoCo / RViz rendering)

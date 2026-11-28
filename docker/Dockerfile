@@ -24,12 +24,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libglfw3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Simulator (src/jax_sim) and policy runtime (src/jax_policy: onnxruntime, 2026-11-27). Versions pinned.
+# Simulator (src/jax_sim), policy runtime (src/jax_policy: onnxruntime, 2026-11-27) and the web dashboard's server
+# (src/jax_web: aiohttp, 2026-11-28). Versions pinned.
 RUN pip install --no-cache-dir --break-system-packages \
         mujoco==4.0.1 \
         trimesh==5.2.2 \
         pycollada==0.9.3 \
-        onnxruntime==1.20.1
+        onnxruntime==1.20.1 \
+        aiohttp==3.10.10
 # Headless rendering by default; the sim service switches to glfw for the viewer window.
 ENV MUJOCO_GL=egl
 # NVIDIA EGL for MuJoCo / RViz when the container runs with --gpus (nvidia-container-toolkit injects

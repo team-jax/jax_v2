@@ -251,6 +251,18 @@ ros2 service call /sim/reset jax_interfaces/srv/SimReset "{random_cube: true, se
 - 끝내기: 각 터미널 Ctrl-C, `docker compose -f docker/compose.yaml stop sim`.
 - 같은 LAN에 다른 ROS 2가 있으면 셋 모두에 같은 `-e ROS_DOMAIN_ID=<n>`을 준다. `up`은 `-e`를 받지 않으므로 sim은 `docker compose -f docker/compose.yaml run --rm -e ROS_DOMAIN_ID=<n> sim`으로 띄운다(§9.3).
 
+**웹 관제 화면 (선택, 터미널 4):** 로봇 옆에서 노트북·태블릿 브라우저로 보고 조작한다(ARCHITECTURE §5.6).
+```bash
+docker compose -f docker/compose.yaml up web
+```
+- sim의 빌드가 끝난 뒤 띄운다(같은 볼륨에 `scripts/build.sh`를 돈다). 로그에 `web_node on http://0.0.0.0:8080`이 나오면 `http://<로봇 PC>:8080`(이 PC에서는 `http://localhost:8080`). 인터넷은 필요 없다.
+- 위: 상태 점 SIM/REAL · CAN · ARMED · GRASP(초록 정상, 노랑 진행/주의, 빨강 STOP/오류)와 STOP. 가운데: 책상 카메라(인식한 큐브 초록 테두리, 체인이 쓰는 큐브 주황), 3D 로봇(드래그 회전, 휠 확대), 버튼. 아래: AK45 1–4 각도(Init 전에는 —), 압력 6개(쥐면 초록).
+- 순서: 리셋(시뮬만, 무작위 칸) → 5 s 기다림 → Init(✓가 뜰 때까지) → 출처 카메라 / 실제값(시뮬만) / 수동(dx, dy, yaw) → 잡기. 취소는 진행 중에만. 응답은 버튼 아래 한 줄로 4 s.
+- STOP(`/can/estop`)은 언제나 누를 수 있다. 연결이 끊기면 위에 "연결 끊김", STOP 테두리가 깜빡인다(웹 STOP 불가). 비상정지의 최종 수단은 실물 스위치다.
+- 잡기를 보낸 브라우저가 끊기고 2 s 안에 다시 붙지 않으면 서버가 잡기를 취소한다(팔은 그 자리). 덮개를 닫은 노트북은 끊김을 알아채는 데 약 2.3 s가 더 걸린다(시험: 4.3 s 뒤 취소).
+- 도메인을 나눴으면 `docker compose -f docker/compose.yaml run --rm -e ROS_DOMAIN_ID=<n> web`. 스택이 xacro 기본값이 아닌 카메라 인자를 쓰면 같은 값을 `JAX_XACRO_ARGS="camera_mount:=holder camera_pitch_deg:=55"`로 준다(3D 모델과 시야).
+- 끄기: Ctrl-C 또는 `docker compose -f docker/compose.yaml stop web`. 웹이 꺼져도 스택은 그대로 돈다.
+
 ## 8. 시뮬 시연 (헤드리스, 컨테이너 하나)
 
 창도 호스트 vcan0도 없이 §7과 같은 명령을 시험 컨테이너 하나에서 돌린다(SSH, 에이전트, CI). 시험 컨테이너는 자기 네트워크에 vcan0를 만들고, 다른 시험 컨테이너와 섞이지 않게 발견 범위를 자기 컨테이너로 줄인다.

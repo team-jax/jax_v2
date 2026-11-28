@@ -18,6 +18,7 @@
 | AK45 유지 재송신 | DDS 송신을 1 s마다 0.4 s 막아도 재송신 최대 간격 0.481 s → **0.100 s**(전용 스레드) | ARCHITECTURE §5.1, `_coord/can-resend-report.md` |
 | robot_service 60 Hz | 반 코어에서도 **60.1 Hz**, 체인/실제 **1.000**(전: 0.666, 추종 중단). CPU 103 % → 12 %, init_service 쉴 때 22–46 % → 0.4–8 % | ARCHITECTURE §5.5, `_coord/robot-tick-report.md` |
 | 전체 시험 | `c1cb4dd`: **323/323 통과**(2026-11-28 새 클론, §1.1). 합칠 때는 321/323(간헐 2개, §6 B1) | `scripts/test.sh` |
+| 웹 관제 화면 (`jax_web`) | 브라우저에서 리셋 → Init → 잡기(카메라) → done **15.0–15.1 s**, 4회(헤드리스 Chrome, 실제 마우스 클릭, compose `web` 서비스 1회 포함). 상태 15 Hz, 영상 ≤ 15 fps(시뮬 636×360), 잡던 브라우저가 사라지면 4.3 s 뒤 취소. web_node CPU(코어 하나 기준): 브라우저 없음 ≈ 12 %, 영상 1개 ≈ 22 % | `src/jax_web`(시험 53개), SETUP §7, 화면 `_coord/web/` |
 | 시연 영상 | **`/home/bit/orca/workspaces/jax/_coord/videos_final/`**(4/4, `combined.webm`, 칸마다 `.webm`·`.mp4`·`.gif`, `README.md`). 예전 3/3: `_coord/videos/` | `scripts/record_grasp_stack.sh` |
 
 ### 1.1 이 문서를 쓰며 새로 확인한 것 (2026-11-28, 새 클론, 볼륨 `jax_build_handoff`, `ROS_DOMAIN_ID=91`)

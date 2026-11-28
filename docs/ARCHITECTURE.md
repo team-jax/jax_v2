@@ -43,6 +43,7 @@
 | `vision_node` | RealSense로 책상 위 큐브의 x, y, z, orient | [요구] |
 | `init_service` | 각 모터의 현재 각도를 0°로 보고 시작 준비 | [요구] |
 | `robot_service` | 잡기 명령 대기 → 로봇 상태·큐브·모델 반환값 조율 | [요구], 모델을 이 노드 안에서 실행 [요구(검토 중이라 하심)] |
+| `web_node` | 브라우저 관제 화면(`http://<로봇 PC>:8080`): 상태·카메라·3D 보기, 정해진 명령 5개만 전달 | [요구 2026-11-28], §5.6 |
 
 ### 2.1 계층을 나눈 이유 [제안]
 
@@ -372,6 +373,30 @@ v1 대비 고칠 점 (`can_node`에 반영):
 
 ---
 
+### 5.6 `web_node` — 웹 관제 화면 [요구 2026-11-28 + 설계]
+
+> 설계 `docs/superpowers/specs/2026-11-28-web-dashboard-design.md`(사용자 승인 2026-11-28, 시안 v3), 계획 8. 패키지 `src/jax_web`(ament_python), compose 서비스 `web`(SETUP §7).
+
+- rclpy(`SingleThreadedExecutor`, 데몬 스레드) + aiohttp(주 asyncio 루프). `0.0.0.0:8080`, 로그인 없음(연구실 LAN 전용), 인터넷 없이 돈다: three.js 0.160.0과 urdf-loader 0.12.3을 `jax_web/static/vendor/`에 넣었다(라이선스·출처 `SOURCE.md`).
+- HTTP: `GET /`(화면), `/static/*`, `/robot.urdf`(`jax_description` xacro, 인자는 `JAX_XACRO_ARGS` 또는 파라미터 `xacro_args`, `"k:=v k2:=v2"`), `/meshes/<pkg>/<path>`(그 패키지 share 안의 메시·텍스처만, `.dae`는 gzip), `/scene.json`(jax_sim 책상, base_link), `/video.mjpg`(컬러 영상을 비율 유지로 640×360 안에, ≤ 15 fps; 카메라가 없으면 회색 화면), `/ws`(웹소켓: 상태 15 Hz `{"type": "state", ...}`, 명령, 응답 `{"type": "reply", "cmd", "ok", "message"}`).
+- 받는 것: `/can/status`, `/sim/status`(2 s 안에 받으면 SIM, 아니면 REAL), `/ak45/state`, `/finger/pressure`(쥐기 판정은 robot_service와 같은 `gripped`), `/vision/cube`(문서 좌표로 바꿔 보임), `/joint_states`(3D), `/robot/cube_marker`, 컬러 `camera_info`(시야, 카메라 살아 있음), TF base_link ← camera_info의 frame_id(2 Hz), 액션 피드백·결과. 컬러 영상은 `/video.mjpg`를 보는 브라우저가 있을 때만 구독한다. 카메라 모델 이름에는 기대지 않는다.
+- 명령 허용 목록(그 밖은 `not allowed`):
+
+  | 명령 | 하는 일 | 조건 |
+  |---|---|---|
+  | `stop` | `/can/estop` | 언제나. 다른 명령 뒤에 줄 서지 않는다 |
+  | `reset` | `/sim/reset {random_cube: true, seed: -1}` | SIM만, 잡기 중 아님 |
+  | `init` | `/init {skip_table_check: false}` | 잡기 중 아님 |
+  | `grasp` | `/robot/grasp`: `vision` / `sim_truth`(SIM만) / `manual`(dx, dy ±0.3 m, yaw ±45°) | 한 번에 하나: 통과시키는 순간 예약하므로 두 번 누름·두 브라우저도 두 번째는 `grasp already running` |
+  | `cancel` | 진행 중인 목표 취소 | 잡기 중 |
+
+- 규칙:
+  - stop 말고는 하나씩 처리한다. 서비스·액션 서버가 없으면 2.5 s 안에 `ok=false`와 이유를 답한다. 있으면 `/init` 30 s, `/sim/reset` 10 s, `/can/estop` 3 s까지 답을 기다린다.
+  - 잡기를 보낸 브라우저(탭마다 sessionStorage의 id)의 웹소켓이 닫히거나 1.5 s ping에 0.75 s 안에 pong이 없으면 끊긴 것이다. 2.0 s 안에 다시 붙지 않으면 목표를 취소한다(팔은 그 자리, §5.5).
+  - 웹은 관찰과 명령 전달만 한다. 웹이 죽어도 스택은 돈다. 웹 STOP은 편의 기능이고, 비상정지의 최종 수단은 실물 스위치와 `can_node`다. 콜백 하나가 예외를 던져도 ROS 쪽은 계속 돈다(로그만).
+  - DDS: 카메라 영상을 받으므로 SHM 프로필(`docker/fastdds_shm.xml`, §7.1). compose `web`은 `network_mode: host`, `ipc: host`, `docker/entrypoint.sh`.
+- 부하(시뮬 스택, 2026-11-28): 브라우저가 없을 때 코어 하나의 약 12 %(초당 약 180개 메시지의 파이썬 콜백), 영상을 보는 브라우저 하나에 약 22 %.
+
 ## 6. 인터페이스 패키지 `jax_interfaces`
 
 구현됨(계획 1): `src/jax_interfaces/msg/`
@@ -421,7 +446,7 @@ docs/ARCHITECTURE.md
 ```
 
 - 시험: `scripts/docker.sh test scripts/test.sh` — 테스트 컨테이너의 자체 네트워크에 `vcan0`를 만들어 시험한다(호스트 네트워크는 건드리지 않음). v1처럼 가짜 AK45(피드백 50 Hz)를 쓴다.
-- `docker/compose.yaml`(compose v2): `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`(시험, 헤드리스), `... run --rm dev bash`(스택), `... up sim`(MuJoCo 시뮬레이터 + 뷰어 창, 호스트 vcan0). 시뮬레이터 사용법은 `docs/superpowers/specs/2026-11-26-mujoco-sim-design.md` §6.
+- `docker/compose.yaml`(compose v2): `docker compose -f docker/compose.yaml run --rm test scripts/test.sh`(시험, 헤드리스), `... run --rm dev bash`(스택), `... up sim`(MuJoCo 시뮬레이터 + 뷰어 창, 호스트 vcan0), `... up web`(웹 관제 화면 `:8080`, §5.6). 시뮬레이터 사용법은 `docs/superpowers/specs/2026-11-26-mujoco-sim-design.md` §6.
 - 런치: `ros2 launch jax_bringup sim.launch.py`(vcan0, 시뮬레이터용) / `robot.launch.py`(can0, 실물). compose가 없는 PC에서는 `scripts/docker.sh`로 같은 일을 한다.
   - 두 런치 모두 can_node, 장치 노드 3개, robot_state_publisher, `init_service`, `robot_service`, `joint_state_merger`를 띄운다. `rviz:=true`면 RViz2도(dev 컨테이너, X11: 호스트에서 `xhost +local:docker`).
   - 잡기 한 번(시뮬레이터, 팔이 늘어진 상태에서):

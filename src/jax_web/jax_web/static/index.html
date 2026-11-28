@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JAX</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{"imports": {"three": "/static/vendor/three/three.module.min.js",
+             "three/examples/jsm/": "/static/vendor/three/examples/jsm/"}}
+</script>
+<script type="module" src="/static/app.js"></script>
+</head>
+<body class="lost">
+<div id="lost">연결 끊김</div>
+<header>
+  <span class="logo">JAX</span>
+  <span class="dot" id="d-mode"><i></i><span>SIM</span></span>
+  <span class="dot" id="d-can"><i></i>CAN</span>
+  <span class="dot" id="d-armed"><i></i>ARMED</span>
+  <span class="dot" id="d-grasp"><i></i>GRASP</span>
+  <button class="estop down" id="stop">STOP</button>
+</header>
+
+<main>
+  <div class="view cam" id="cam">
+    <img id="video" alt="">
+    <svg id="overlay"></svg>
+    <div class="tag" id="cube-tag"></div>
+  </div>
+
+  <div class="view robot" id="view3d"></div>
+
+  <aside>
+    <button class="b sim-only" id="reset">리셋</button>
+    <button class="b" id="init">Init <em id="init-mark"></em></button>
+    <div class="seg" id="source">
+      <span data-v="vision" class="on">카메라</span><span data-v="sim_truth" class="sim-only">실제값</span><span data-v="manual">수동</span>
+    </div>
+    <div class="manual" id="manual" hidden>
+      <label>dx<input id="dx" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
+      <label>dy<input id="dy" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
+      <label>yaw<input id="yaw" type="number" inputmode="decimal" step="1" min="-45" max="45" value="0"></label>
+    </div>
+    <button class="b go" id="grasp">잡기</button>
+    <button class="b x" id="cancel">취소</button>
+    <div class="stage" id="stage"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="now"><b id="stage-name"></b><span id="stage-t"></span></div>
+    <div class="reply" id="reply"></div>
+  </aside>
+</main>
+
+<footer>
+  <div class="m" data-ak="0"><div class="k">AK45 1</div><div class="v"><span>—</span><small>●</small></div></div>
+  <div class="m" data-ak="1"><div class="k">AK45 2</div><div class="v"><span>—</span><small>●</small></div></div>
+  <div class="m" data-ak="2"><div class="k">AK45 3</div><div class="v"><span>—</span><small>●</small></div></div>
+  <div class="m" data-ak="3"><div class="k">AK45 4</div><div class="v"><span>—</span><small>●</small></div></div>
+  <div class="m pres"><div class="k">압력</div><div class="p" id="pressure"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+</footer>
+</body>
+</html>
