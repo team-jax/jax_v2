@@ -14,8 +14,8 @@
          at camera_xyz / camera_rpy in link camera_parent, like any sensor_d415 origin; camera_pitch_deg is ignored
          and the holder stays as robot_v3 exports it.
          The DEFAULT pose is a PLACEHOLDER for the robot's head, whose URDF does not exist yet; when it does, set
-         camera_parent / camera_xyz / camera_rpy to the head mount. The placeholder is a head on a neck (user,
-         2026-11-28): the neck pivot is the top of the shoulder housing (robot_v3 Shoulder_Pitch / Shoulder_Roll,
+         camera_parent / camera_xyz / camera_rpy to the head mount. The placeholder is NOT the real head place (user correction 2026-11-28: the neck is the top centre of the
+         robot body, between the shoulders; redo once the head URDF exists). It is a coverage-only pose: pivot at the top of the arm's shoulder housing (robot_v3 Shoulder_Pitch / Shoulder_Roll,
          base (-0.2375, 0.0024, 1.250)), the neck is tilted 25 deg from upright toward the table, the D415 origin sits
          0.09 m up the neck, and the optical axis is 55 deg below horizontal facing the table (base -y): the best of
          the coverage sweeps for the D415 (scripts/camera_coverage.py head-sweep): every one of the 164 reach cells is
