@@ -1,4 +1,4 @@
-"""jax_description: robot_v3 (holder joint turns with the camera) + RealSense D455 on the stand holder (TODO #3)."""
+"""jax_description: robot_v3 (holder joint turns with the camera) + RealSense D415 (placeholder pose, TODO #3)."""
 import math
 import os
 
@@ -81,18 +81,22 @@ def test_camera_on_holder_follows_pitch():
 
 
 def test_default_is_the_placeholder_pose():
-    """Default (camera_mount custom, until the head URDF exists): the holder geometry at pitch 65 with the pivot 0.16 m
-    higher, on base_link; the holder itself stays as exported."""
+    """Default (camera_mount custom, until the head URDF exists): a head 0.09 m up a neck tilted 25 deg toward the
+    table from the top of the shoulder housing, optical axis 55 deg below horizontal facing base -y, on base_link; the
+    holder itself stays as exported."""
     r = robot()
     assert r.joint_map["camera_joint"].parent == "base_link" and "camera_holder_tilt" not in r.link_map
-    expected = chain(robot(camera_mount="holder", camera_pitch_deg=65), "base_link", "camera_bottom_screw_frame")
-    expected[2, 3] += 0.16
-    assert np.allclose(chain(r, "base_link", "camera_bottom_screw_frame"), expected, atol=1e-6)
+    neck_top = np.array([-0.2374901, 0.0023918, 1.2500])         # Shoulder_Roll mesh top (camera_coverage.neck_pivot)
+    t = math.radians(25)
+    head = neck_top + 0.09 * np.array([0, -math.sin(t), math.cos(t)])
+    assert np.allclose(r.joint_map["camera_joint"].origin.xyz, head, atol=1e-6)
+    z = chain(r, "base_link", "camera_color_optical_frame")[:3, 2]
+    assert abs(z[0]) < 1e-6 and z[1] < 0 and abs(math.degrees(math.asin(-z[2])) - 55.0) < 1e-5, z
     assert np.allclose(r.joint_map["base_link_to_holder"].origin.rpy, [1.570796, 0, 0])
 
 
 def test_custom_camera_mount():
-    """camera_mount custom (the later head mount): the D455 origin at camera_xyz / camera_rpy in camera_parent; the
+    """camera_mount custom (the later head mount): the D415 origin at camera_xyz / camera_rpy in camera_parent; the
     holder stays as robot_v3 exports it."""
     r = robot(camera_mount="custom", camera_parent="Holder", camera_xyz="0.01 0.02 0.03", camera_rpy="0.1 0.2 0.3")
     j = r.joint_map["camera_joint"]

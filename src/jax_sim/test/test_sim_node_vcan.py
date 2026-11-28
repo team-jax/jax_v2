@@ -187,7 +187,7 @@ def test_camera_topics(stack, ros):
     c, d, i = ros.msgs["color"][-1], ros.msgs["depth"][-1], ros.msgs["info"][-1]
     assert (c.width, c.height, c.encoding) == (848, 480, "rgb8")
     assert (d.width, d.height, d.encoding) == (848, 480, "16UC1")
-    assert i.k[0] == 424.0 and c.header.frame_id == "camera_color_optical_frame"     # D455 colour, 848x480
+    assert i.k[0] == 616.9 and c.header.frame_id == "camera_color_optical_frame"     # D415 colour, 848x480
     ros.msgs["color"].clear()
     time.sleep(2.0)
     # nominal 30 Hz; under CPU contention (live sim + viewer on the host) llvmpipe rendering slows down

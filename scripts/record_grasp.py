@@ -4,12 +4,12 @@
   record  inside a container that runs sim_node + the stack (scripts/record_grasp_stack.sh starts both):
           per cell up to --tries x (/sim/reset at the cell -> /init -> /robot/grasp cube_source), stopping at the
           first success (--all-tries: every try). While a try runs it records /sim/truth/joint_states,
-          /sim/truth/cube, /sim/truth/pad_force, the D455 colour image (JPEG), /vision/cube, /robot/cube_marker,
+          /sim/truth/cube, /sim/truth/pad_force, the RealSense colour image (JPEG), /vision/cube, /robot/cube_marker,
           the action feedback / result and the service replies, one pickle per try plus manifest.json.
   render  offline, from the recordings: per try <clip>.webm (VP8) + <clip>.gif (+ <clip>.mp4 if H.264 encodes)
           and combined.webm / combined.mp4 of the successful tries, README.md.
 
-Frame: left a third-person MuJoCo view (960x540) of the recorded state, right the recorded D455 colour frame with
+Frame: left a third-person MuJoCo view (960x540) of the recorded state, right the recorded RealSense colour frame with
 the ArUco detection, vision_node's /vision/cube and the chain's cube (/robot/cube_marker) drawn on it, bottom a
 text bar (stage, chain time, true cube height above the table, result).
 
@@ -401,7 +401,7 @@ def build_visual_model(robot_dir, holder_T):
 
 
 class ThirdPerson:
-    """The recorded state drawn from a free camera, + the D455 (box and view frustum) at its mounted pose."""
+    """The recorded state drawn from a free camera, + the RealSense (box and view frustum) at its mounted pose."""
 
     def __init__(self, look, view):
         import mujoco
@@ -465,11 +465,14 @@ class ThirdPerson:
         self.r.update_scene(self.data, camera=self.cam)
         scn = self.r.scene
         R, p = self.cam_R, self.cam_pos
-        # D455 body: 124 x 26 x 29 mm, lens on its front face; frustum 90 x 59 deg out to 0.12 m
-        body_c = p - R[:, 2] * 0.0145
-        self._add(scn, self.mj.mjtGeom.mjGEOM_BOX, [0.062, 0.013, 0.0145], body_c, R, [0.12, 0.12, 0.14, 1])
+        # camera case (jax_sim.camera.CASE_*: size, centre from the colour lens in the optical frame); frustum of the
+        # colour image out to 0.12 m
+        from jax_sim.camera import CASE_CENTRE_FROM_LENS, CASE_SIZE_M, CX, CY, FX, FY
+        body_c = p + R @ np.asarray(CASE_CENTRE_FROM_LENS)
+        w_, h_, d_ = CASE_SIZE_M
+        self._add(scn, self.mj.mjtGeom.mjGEOM_BOX, [w_ / 2, h_ / 2, d_ / 2], body_c, R, [0.12, 0.12, 0.14, 1])
         self._add(scn, self.mj.mjtGeom.mjGEOM_SPHERE, [0.006, 0, 0], p, R, [0.25, 0.5, 1.0, 1])
-        d, tu, tv = 0.12, 424.0 / 424.0, 240.0 / 424.0
+        d, tu, tv = 0.12, CX / FX, CY / FY
         corners = [p + d * (R[:, 2] + su * tu * R[:, 0] + sv * tv * R[:, 1]) for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         for i in range(4):
             self._line(scn, p, corners[i], [0.3, 0.6, 1.0, 0.9])
@@ -612,7 +615,7 @@ class TryRenderer:
                      cv2.LINE_AA)
         return uv
 
-    def d455_panel(self, t):
+    def camera_panel(self, t):
         c = self.color.latest(t + 0.5 / FPS)
         if c is None:
             img = np.zeros((480, 848, 3), np.uint8)
@@ -639,7 +642,8 @@ class TryRenderer:
         if mk is not None and self.t_goal is not None and t >= self.t_goal:
             self._draw_box(img, mk[1], mk[2], (40, 150, 255), 1)
         out = cv2.resize(img, (LEFT_W, LEFT_H), interpolation=cv2.INTER_LINEAR)
-        text(out, "D455 colour  /camera/camera/color/image_raw", (12, 26), 0.6)
+        from jax_sim.camera import CAMERA_MODEL
+        text(out, f"{CAMERA_MODEL} colour  /camera/camera/color/image_raw", (12, 26), 0.6)
         y = 52
         text(out, "ArUco marker (this frame)" + ("" if seen else ": not visible"), (12, y), 0.5,
              (255, 255, 0) if seen else (150, 150, 150))
@@ -712,7 +716,7 @@ class TryRenderer:
         text(left, "MuJoCo third-person view (re-rendered from /sim/truth)", (12, 26), 0.6)
         out = np.empty((FRAME_H, FRAME_W, 3), np.uint8)
         out[:LEFT_H, :LEFT_W] = left
-        out[:LEFT_H, LEFT_W:] = self.d455_panel(t)
+        out[:LEFT_H, LEFT_W:] = self.camera_panel(t)
         out[LEFT_H:] = self.bar(t)
         cv2.line(out, (LEFT_W, 0), (LEFT_W, LEFT_H), (24, 24, 24), 2)
         return out
@@ -932,7 +936,7 @@ def write_readme(a, done, view):
              "(`_FAILED` in the name).", "",
              "Frame: left = third-person MuJoCo view re-rendered offline from the recorded `/sim/truth/joint_states` "
              "and `/sim/truth/cube` (the URDF's visual meshes; the simulator itself draws the coarser collision "
-             "meshes); right = the recorded D455 colour frame with the ArUco detection (cyan), vision_node's "
+             "meshes); right = the recorded RealSense colour frame with the ArUco detection (cyan), vision_node's "
              "`/vision/cube` (green box) and the cube the chain uses (`/robot/cube_marker`, orange, during the "
              "grasp); bottom = stage, chain time, true cube height above the table, pad forces, result.", "",
              "`combined.webm` (and `combined.mp4`) = the successful clips back to back, each after a title card. "
@@ -941,7 +945,7 @@ def write_readme(a, done, view):
              "Rates: the simulator publishes `/sim/truth/*` and the camera from one executor; in the test "
              "container they came at the rates in the last column (nominal 30 Hz each). The left view interpolates "
              "the truth state (cubic Hermite) to 30 fps; the right view shows each colour frame until the next one. "
-             "The D455 frame is the simulator's own render, which draws the robot's collision meshes.", "",
+             "The camera frame is the simulator's own render, which draws the robot's collision meshes.", "",
              "| clip | cell doc (x, y) m | yaw | try | result | stage | message | chain t (s) / wall (s) | "
              "max cube height (cm) | truth / colour Hz |",
              "|---|---|---|---|---|---|---|---|---|---|"]

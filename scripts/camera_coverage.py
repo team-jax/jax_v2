@@ -374,10 +374,19 @@ def run_setting(scene, mount, log=print):
     opt_base = st.T_base_opt[:3, 3]
     for c in scene.cells:
         x, y = REF_X + c["dx"], REF_Y + c["dy"]
+        # a cube that cannot touch the image at any yaw (its yaw-free bounding square + 1 cm, all off the image) is
+        # not rendered: the detector could not see it
+        h = CUBE_HALF * math.sqrt(2) + 0.01
+        box = np.array([[x + sx * h, y + sy * h, z] for sx in (-1, 1) for sy in (-1, 1) for z in (CUBE_Z - CUBE_HALF,
+                                                                                               TOP_Z)])
+        off_image = not st.view_masks(box)[0].any()
         for yaw in YAWS:
-            w.place_cube(x, y, math.radians(yaw))
-            rgb, depth = st.cam.render()
-            det, corners = detect(rgb, depth, st.T_base_opt)
+            if off_image:
+                det, corners = invalid("outside the image (not rendered)"), None
+            else:
+                w.place_cube(x, y, math.radians(yaw))
+                rgb, depth = st.cam.render()
+                det, corners = detect(rgb, depth, st.T_base_opt)
             centre = world_to_base([x, y, CUBE_Z])
             top = centre + np.array([0.0, 0.0, CUBE_HALF])
             r = dict(setting=mount.tag, dx=round(c["dx"], 3), dy=round(c["dy"], 3), x=round(x, 4),
@@ -495,6 +504,7 @@ def summarize(st, rows, clr, box):
                 cells=len(frac), visible=sum(f == 1.0 for f in frac.values()),
                 any_yaw=sum(f > 0 for f in frac.values()), yaw_fraction=round(float(np.mean(list(frac.values()))), 3),
                 marker_px_min=min(px, default=""), marker_px_max=max(px, default=""),
+                marker_px_median=round(float(np.median(px)), 1) if px else "",
                 dist_min=min(dist, default=""), dist_max=max(dist, default=""),
                 max_pos_err_mm=max((r["pos_err_mm"] for r in valid), default=""),
                 max_yaw_err_deg=max((r["yaw_err_deg"] for r in valid), default=""),
@@ -733,6 +743,71 @@ def topview(scene, st, rows, summ):
     return img
 
 
+def holder_geometry_mount(xacro_path, pitch, raise_m=0.0, dy=0.0, dx=0.0):
+    """A custom mount at the holder's camera seat for this pitch, moved by raise_m (base z), dy (base y, + = back
+    toward the stand) and dx (base x, - = toward the shoulder / the reach area's middle): what a head mount near the
+    stand top could look like. The yaw stays the holder's (looking along base -y)."""
+    T = model_frames(xacro_path, Mount(pitch=pitch).mappings(), frames=("camera_bottom_screw_frame",))[
+        "camera_bottom_screw_frame"].copy()
+    T[0, 3] += dx
+    T[1, 3] += dy
+    T[2, 3] += raise_m
+    R = T[:3, :3]
+    rpy = (math.atan2(R[2, 1], R[2, 2]), math.asin(-R[2, 0]), math.atan2(R[1, 0], R[0, 0]))
+    return Mount(kind="custom", xyz=" ".join(f"{v:.7f}" for v in T[:3, 3]), rpy=" ".join(f"{v:.8f}" for v in rpy),
+                 name=f"g{pitch:g}_z{raise_m:.2f}_y{dy:+.2f}" + (f"_x{dx:+.2f}" if dx else ""))
+
+
+def neck_pivot(scene):
+    """Top of the shoulder housing (robot_v3 Shoulder_Pitch + Shoulder_Roll visual meshes, hanging pose), base_link:
+    the highest point's height, at the centroid of the mesh points within 2 mm of it."""
+    me = scene.meshes()
+    pts = np.vstack([me["Shoulder_Pitch"], me["Shoulder_Roll"]])
+    top = pts[:, 2].max()
+    near = pts[pts[:, 2] > top - 0.002]
+    return np.array([near[:, 0].mean(), near[:, 1].mean(), top])
+
+
+def head_mount(pivot, pitch, neck_tilt=25.0, head_length=0.09, yaw=None, name=None):
+    """A head on a neck: the neck leaves the pivot tilted neck_tilt deg from upright toward the table (base -y); the
+    D415 origin sits head_length m up the neck; its optical axis is pitch deg below horizontal, facing base -y
+    (yaw None) or yaw (rad, URDF z rotation; -pi/2 = base -y)."""
+    t = math.radians(neck_tilt)
+    o = np.asarray(pivot, float) + head_length * np.array([0.0, -math.sin(t), math.cos(t)])
+    yaw = -math.pi / 2 if yaw is None else yaw
+    return Mount(kind="custom", xyz=" ".join(f"{v:.7f}" for v in o),
+                 rpy=f"0 {math.radians(pitch):.8f} {yaw:.8f}", name=name or f"head_p{pitch:g}")
+
+
+def yaw_toward(scene, origin):
+    """URDF yaw from origin (base_link) toward the reach cells' centroid on the table."""
+    c = np.array([world_to_base([REF_X + cl["dx"], REF_Y + cl["dy"], TOP_Z]) for cl in scene.cells]).mean(axis=0)
+    return math.atan2(c[1] - origin[1], c[0] - origin[0])
+
+
+def rank_key(s):
+    """Best placeholder: all cells at all yaws first, then the largest smallest marker, then the largest median."""
+    return (s["visible"], s["marker_px_min"] or 0.0, s["marker_px_median"] or 0.0)
+
+
+def grid_png_2d(tiles, rows, cols, path, scale=0.3):
+    """tiles: {(row, col): image}; rows / cols: [(key, label)]."""
+    th, tw = [int(round(v * scale)) for v in next(iter(tiles.values())).shape[:2]]
+    pad = 28
+    out = np.full((pad + len(rows) * th, pad + len(cols) * tw, 3), 255, np.uint8)
+    for c, (ck, cl) in enumerate(cols):
+        cv2.putText(out, cl, (pad + c * tw + 8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 2, cv2.LINE_AA)
+        for r, (rk, _) in enumerate(rows):
+            if (rk, ck) in tiles:
+                out[pad + r * th:pad + (r + 1) * th, pad + c * tw:pad + (c + 1) * tw] = cv2.resize(
+                    tiles[(rk, ck)], (tw, th), interpolation=cv2.INTER_AREA)
+    for r, (rk, rl) in enumerate(rows):
+        lab = np.full((24, th, 3), 255, np.uint8)
+        cv2.putText(lab, rl, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 2, cv2.LINE_AA)
+        out[pad + r * th:pad + (r + 1) * th, 2:26] = cv2.rotate(lab, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    cv2.imwrite(path, out)
+
+
 def grid_png(tiles, path, scale=0.5):
     """tiles: [(title, image)] side by side."""
     th, tw = [int(round(v * scale)) for v in tiles[0][1].shape[:2]]
@@ -772,8 +847,10 @@ def render_cube(scene, st, x, y, yaw, path):
 
 
 # ----------------------------------------------------------------------------------------------- commands
-def run(mounts, out, renders):
-    """mounts: [Mount]; renders: mounts to render RENDER_CUBES for (plus the best one), or None."""
+def run(mounts, out, renders, layout=None):
+    """mounts: [Mount]; renders: mounts to render RENDER_CUBES for (plus the best one), or None.
+    layout: for a pose sweep, {mount: (row key, col key)} plus "rows" / "cols" label lists: a 2D top-view grid, the
+    table ranked best first and the missing cells of the best pose."""
     os.makedirs(os.path.join(out, "topview"), exist_ok=True)
     print(f"scene: hanging start pose, {SETTLE_S:g} s settle ...", flush=True)
     scene = Scene()
@@ -804,8 +881,17 @@ def run(mounts, out, renders):
         for p in OVERLAP_PITCHES:
             T = model_frames(scene.xacro, Mount(pitch=p).mappings(), frames=("Holder",))["Holder"]
             overlap[p] = holder_overlap(me, T)
-    if renders:                         # the given mount(s) and the best one of this run
+    if layout:
+        order = sorted(range(len(summaries)), key=lambda i: rank_key(summaries[i]), reverse=True)
+        b = order[0]
+        st = Setting(scene, mounts[b])
+        missing = [(mounts[b].tag, "best: " + mounts[b].label,
+                    missing_cells(st, [r for r in all_rows if r["setting"] == mounts[b].tag]))]
+        summaries = [summaries[i] for i in order]
+        best = mounts[b]
+    else:
         best = mounts[max(range(len(summaries)), key=lambda i: (summaries[i]["visible"], summaries[i]["any_yaw"]))]
+    if renders is not None:             # the given mount(s) and the best one of this run
         os.makedirs(os.path.join(out, "renders"), exist_ok=True)
         for mount in dict.fromkeys(list(renders) + [best]):
             st = Setting(scene, mount)
@@ -816,7 +902,10 @@ def run(mounts, out, renders):
     write_csv(os.path.join(out, "summary.csv"), summaries)
     with open(os.path.join(out, "summary.md"), "w") as f:
         f.write(markdown(summaries, len(scene.cells), overlap, missing))
-    if len(tiles) > 1:
+    if layout:
+        grid_png_2d({layout[m]: img for m, (_, img) in zip(mounts, tiles)}, layout["rows"], layout["cols"],
+                    os.path.join(out, "topview_grid.png"))
+    elif len(tiles) > 1:
         grid_png(tiles, os.path.join(out, "topview_grid.png"))
     print(open(os.path.join(out, "summary.md")).read())
 
@@ -933,6 +1022,43 @@ def cmd_rviz(args):
         rclpy.try_shutdown()
 
 
+def run_head_sweep(a):
+    """Pitch x (facing base -y | yawed toward the cells' centroid) for a head on a neck at the top of the shoulder
+    housing, then camera renders for the two readings of a 25 deg neck: the camera facing head-forward (optical
+    axis = neck tilt below horizontal) and the camera looking down along the neck (90 - neck tilt below horizontal)."""
+    scene = Scene()
+    pivot = neck_pivot(scene)
+    origin = pivot + a.head_length * np.array([0.0, -math.sin(math.radians(a.neck_tilt)),
+                                               math.cos(math.radians(a.neck_tilt))])
+    yc = yaw_toward(scene, origin)
+    print(f"neck pivot base_link ({pivot[0]:.4f}, {pivot[1]:.4f}, {pivot[2]:.4f}) = document "
+          f"({base_to_world(pivot)[0]:.4f}, {base_to_world(pivot)[1]:.4f}, {base_to_world(pivot)[2]:.4f}); D415 origin "
+          f"base ({origin[0]:.4f}, {origin[1]:.4f}, {origin[2]:.4f}); yaw toward the cells {math.degrees(yc):.1f} deg",
+          flush=True)
+    mounts, layout = [], {"rows": [("fwd", "facing base -y"), ("cen", f"yawed {math.degrees(yc) + 90:+.0f} deg")],
+                          "cols": [(p, f"pitch {p:g}") for p in a.pitches]}
+    for key, yaw in (("fwd", None), ("cen", yc)):
+        for p in a.pitches:
+            m = head_mount(pivot, p, a.neck_tilt, a.head_length, yaw, name=f"head_p{p:g}_{key}")
+            mounts.append(m)
+            layout[m] = (key, p)
+    run(mounts, a.out, None, layout=layout)
+    # the two readings of the neck tilt, with the cube at the reference cell and the two far corners
+    xs = [(c, world_to_base([REF_X + c["dx"], REF_Y + c["dy"], TOP_Z])) for c in scene.cells]
+    far = lambda side: max((cb for cb in xs if (cb[1][0] - pivot[0]) * side > 0),       # noqa: E731
+                           key=lambda cb: np.hypot(cb[1][0] - pivot[0], cb[1][1] - pivot[1]))[0]
+    cubes = [(REF_X, REF_Y, 0.0)] + [(REF_X + c["dx"], REF_Y + c["dy"], 0.0) for c in (far(+1), far(-1))]
+    os.makedirs(os.path.join(a.out, "renders"), exist_ok=True)
+    for tag_, pitch, label in (("a", a.neck_tilt, f"camera faces forward on a {a.neck_tilt:g} deg neck"),
+                               ("b", 90.0 - a.neck_tilt, "camera looks down along the neck")):
+        m = head_mount(pivot, pitch, a.neck_tilt, a.head_length, None, name=f"head_{tag_}_p{pitch:g}")
+        m = Mount(kind="custom", xyz=m.xyz, rpy=m.rpy, name=f"({tag_}) {label} ({pitch:g} deg below horizontal)")
+        st = Setting(scene, m)
+        for k, (x, y, yaw) in enumerate(cubes):
+            det = render_cube(scene, st, x, y, yaw, os.path.join(a.out, "renders", f"head_{tag_}_{k + 1}.png"))
+            print(f"  render ({tag_}) {label}, cube ({x:.3f}, {y:.3f}): {'valid' if det.valid else det.reason}")
+
+
 def mount_from_args(a):
     if a.mount == "default":
         return Mount(kind="default")
@@ -958,6 +1084,19 @@ def main(argv=None):
     s.add_argument("--pitches", type=float, nargs="+", default=list(PITCHES))
     s.add_argument("--out", default="camera_coverage")
     s.add_argument("--no-renders", action="store_true", help="skip the camera renders")
+    g = sub.add_parser("pose-sweep", help="placeholder search: holder-geometry poses (pitch x raise x base-y shift)")
+    g.add_argument("--pitches", type=float, nargs="+", default=[45, 50, 55, 60, 65, 70, 75, 80])
+    g.add_argument("--raises", type=float, nargs="+", default=[0.0, 0.04, 0.08, 0.12, 0.16, 0.20, 0.24])
+    g.add_argument("--shifts", type=float, nargs="+", default=[0.0], help="base y shifts (m, + = toward the stand)")
+    g.add_argument("--lateral", type=float, nargs="+", default=[0.0],
+                   help="base x shifts (m, - = toward the shoulder, the reach area's middle)")
+    g.add_argument("--out", default="camera_coverage")
+    g.add_argument("--no-renders", action="store_true")
+    hs = sub.add_parser("head-sweep", help="head-like poses: a neck at the top of the shoulder housing")
+    hs.add_argument("--pitches", type=float, nargs="+", default=[25, 35, 45, 55, 65, 75])
+    hs.add_argument("--neck-tilt", type=float, default=25.0, help="neck axis from upright toward the table (deg)")
+    hs.add_argument("--head-length", type=float, default=0.09, help="D415 origin up the neck from the pivot (m)")
+    hs.add_argument("--out", default="camera_coverage")
     o = sub.add_parser("one", help="one mount")
     _mount_options(o)
     o.add_argument("--out", default="camera_coverage")
@@ -972,6 +1111,22 @@ def main(argv=None):
     if a.cmd == "sweep":
         run([Mount(kind="default")] + [Mount(pitch=p) for p in a.pitches], a.out,
             None if a.no_renders else [Mount(kind="default"), Mount()])
+    elif a.cmd == "pose-sweep":
+        from ament_index_python.packages import get_package_share_directory as share
+        xacro_path = os.path.join(share("jax_description"), "urdf", "jax.urdf.xacro")
+        mounts, layout = [], {"rows": [], "cols": []}
+        for dx in a.lateral:
+            for dy in a.shifts:
+                for z in a.raises:
+                    layout["rows"].append(((z, dy, dx), f"z +{z:.2f}, y {dy:+.2f}, x {dx:+.2f}"))
+                    for p in a.pitches:
+                        m = holder_geometry_mount(xacro_path, p, z, dy, dx)
+                        mounts.append(m)
+                        layout[m] = ((z, dy, dx), p)
+        layout["cols"] = [(p, f"pitch {p:g}") for p in a.pitches]
+        run(mounts, a.out, None if a.no_renders else [], layout=layout)
+    elif a.cmd == "head-sweep":
+        run_head_sweep(a)
     elif a.cmd == "one":
         m = mount_from_args(a)
         run([m], a.out, [m] if a.renders else None)

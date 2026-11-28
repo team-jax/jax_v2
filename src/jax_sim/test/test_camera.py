@@ -1,4 +1,4 @@
-"""RealSense D455-like RGB-D camera (848x480, fx=fy=424), pose from jax_description. Headless (EGL)."""
+"""RealSense D415-like RGB-D camera (848x480, fx=fy=616.9), pose from jax_description. Headless (EGL)."""
 import math
 import os
 import time
@@ -13,10 +13,10 @@ from jax_sim.world import World
 
 SHARE = get_package_share_directory("jax_description")
 XACRO = os.path.join(SHARE, "urdf", "jax.urdf.xacro")
-AXIS = np.array([-math.cos(math.radians(65)), 0.0, -math.sin(math.radians(65))])  # default placeholder pose:
-                                                                                 # toward the table (world -x), 65 down
-CUBE_XY = (-0.395, 0.17)        # reach cell (dx -0.11, dy -0.09): valid at all 7 yaws at the default pose, the holder
-                                # at 45 and 65 deg (scripts/camera_coverage.py)
+AXIS = np.array([-math.cos(math.radians(55)), 0.0, -math.sin(math.radians(55))])  # default placeholder pose:
+                                                                                 # toward the table (world -x), 55 down
+CUBE_XY = (-0.395, 0.17)        # reach cell (dx -0.11, dy -0.09): valid at all 7 yaws at the default pose
+                                # (scripts/camera_coverage.py; also with the D455 at its holder poses)
 TOP_CENTER = np.array([*CUBE_XY, 0.785])
 
 
@@ -34,12 +34,13 @@ def test_pose_from_description(setup):
     assert math.degrees(math.acos(float(np.clip(R[:, 2] @ AXIS, -1, 1)))) < 0.5
 
 
-def test_d455_view_and_depth_fov():
-    """90 deg colour HFOV; the 87 x 58 deg depth FOV leaves ~21 px without depth at the left / right edges."""
-    assert abs(math.degrees(2 * math.atan(CX / FX)) - 90.0) < 0.01
+def test_d415_view_and_depth_fov():
+    """69 deg colour HFOV; the 65 x 40 deg depth FOV leaves ~31 px without depth at the left / right edges and
+    ~16 px at the top / bottom (D415: RealSense comparison table, docs/ARCHITECTURE.md §5.3)."""
+    assert abs(math.degrees(2 * math.atan(CX / FX)) - 69.0) < 0.01
     m = depth_fov_mask()
     cols, rows = np.where(m.any(axis=0))[0], np.where(m.any(axis=1))[0]
-    assert (cols[0], WIDTH - 1 - cols[-1]) == (22, 21) and (rows[0], HEIGHT - 1 - rows[-1]) == (5, 4)
+    assert (cols[0], WIDTH - 1 - cols[-1]) == (31, 30) and (rows[0], HEIGHT - 1 - rows[-1]) == (16, 15)
 
 
 def test_depth_at_cube_top_center(setup):
@@ -56,7 +57,7 @@ def test_depth_values_in_range_or_zero(setup):
     _, cam, _, _ = setup
     _, depth = cam.render()
     nz = depth[depth > 0]
-    assert nz.size > 0 and nz.min() >= 345 and nz.max() <= 3000    # D455 Min-Z 0.345 m at 848x480
+    assert nz.size > 0 and nz.min() >= 298 and nz.max() <= 3000    # D415 Min-Z 0.298 m at 848x480
 
 
 def test_aruco_detected_at_reference(setup):

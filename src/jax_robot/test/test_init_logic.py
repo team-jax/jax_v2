@@ -78,7 +78,7 @@ K = np.array([[615.0, 0, 424.0], [0, 615.0, 240.0], [0, 0, 1]])
 
 
 def test_table_d_from_sim_depth():
-    from jax_sim.camera import CX, CY, FX, FY       # the simulator's intrinsics (D455), as in its camera_info
+    from jax_sim.camera import CX, CY, FX, FY       # the simulator's intrinsics (D415), as in its camera_info
     depth, T = _sim_depth()
     d, why = table_d_from_depth(depth, np.array([[FX, 0, CX], [0, FY, CY], [0, 0, 1]]), T)
     assert why == "" and abs(d - 0.4725) < 0.005, (d, why)

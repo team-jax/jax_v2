@@ -1,14 +1,14 @@
-"""RealSense D455-like RGB-D camera rendered by MuJoCo.
+"""RealSense D415-like RGB-D camera rendered by MuJoCo (the D455 until 2026-11-28).
 
-Colour 848x480 (16:9 mode), fx = fy = 424 (90 x 59 deg, the D455's nominal 90 deg colour HFOV), principal
-point at the centre, no distortion. On the robot the real values come from camera_info.
+Colour 848x480 (16:9 mode), fx = fy from the D415 colour field of view (COLOR_HFOV_DEG; Intel D400 datasheet),
+principal point at the centre, no distortion. On the robot the real values come from camera_info.
 Depth aligned to colour, uint16 millimetres (z-depth), 0 = no value:
-- nearer than Min-Z 0.345 m (D455: 52 cm at 1280x720; Min-Z scales with the depth resolution, 848/1280);
-- farther than 6 m;
-- outside the 87 x 58 deg depth field of view, taken about the colour optical axis: a ~21 px band at the
-  left and right image edges and ~5 px at the top and bottom. (The real band also shifts with distance,
-  since the depth origin is 59 mm from the colour lens, and the stereo match leaves a band of its own;
-  neither is modelled.)
+- nearer than Min-Z (D415: about 0.45 m at 1280x720; Min-Z scales with the depth resolution, x 848/1280);
+- farther than 3 m;
+- outside the depth field of view (DEPTH_HFOV_DEG x DEPTH_VFOV_DEG, narrower than the colour one), taken about
+  the colour optical axis: a band of about 31 px at the left and right image edges and 15 px at the top and
+  bottom. (The real band also shifts with distance, since the depth origin is 15 mm from the colour lens, and the
+  stereo match leaves a band of its own; neither is modelled.)
 The pose comes from the robot model (jax_description, frame camera_color_optical_frame), the same
 place vision_node reads it from (TF). Optical frame: x right, y down, z forward (OpenCV);
 a MuJoCo camera looks along -z with y up, so cam = optical * Rx(pi).
@@ -20,10 +20,21 @@ import numpy as np
 
 from jax_sim.world import BASE_POS, BASE_QUAT
 
+# Intel RealSense D415. Numbers: RealSense "D401, D415, D430, D457 GMSL" comparison table (2026-04; the D400 series
+# datasheet itself could not be fetched here), case and lens offsets from realsense2_description _d415.urdf.xacro.
+# See docs/ARCHITECTURE.md §5.3.
+CAMERA_MODEL = "D415"
 WIDTH, HEIGHT = 848, 480
-FX, FY, CX, CY = 424.0, 424.0, 424.0, 240.0
-DEPTH_MIN_M, DEPTH_MAX_M = 0.345, 6.0
-DEPTH_HFOV_DEG, DEPTH_VFOV_DEG = 87.0, 58.0
+COLOR_HFOV_DEG = 69.0                   # RGB sensor FOV H x V 69 x 42 deg, rolling shutter, 1920x1080
+CX, CY = 424.0, 240.0
+FX = FY = round(CX / math.tan(math.radians(COLOR_HFOV_DEG / 2)), 1)     # 617.0 px; VFOV then 42.5 deg
+DEPTH_HFOV_DEG, DEPTH_VFOV_DEG = 65.0, 40.0                             # depth FOV H x V (+-3 deg), up to 1280x720
+DEPTH_MIN_M = round(0.45 * 848 / 1280, 3)                               # Min-Z ~45 cm (at 1280x720) -> 0.298 m
+DEPTH_MAX_M = 3.0                                                       # D415 ideal range 0.5-3 m
+# case (realsense2_description sensor_d415 collision box: width x height x depth) and its centre seen from the colour
+# lens in the colour optical frame (x right, y down, z forward): the colour lens sits 35 mm left of the case centre
+CASE_SIZE_M = (0.099, 0.023, 0.02005)
+CASE_CENTRE_FROM_LENS = (0.035, 0.0, 0.0)
 CAMERA_NAME = "rgbd"
 OPTICAL_FRAME = "camera_color_optical_frame"
 # jax.urdf.xacro camera mount arguments (sim_node takes parameters of the same names; unset = the model's defaults)

@@ -352,7 +352,7 @@ docker compose -f docker/compose.yaml run --rm -v "$OUT":/videos test \
 ```
 - 칸: `--cell=[이름=]x,y,yaw`(문서 좌표 m, °). 음수 때문에 `=`로 붙인다. 여러 번 줄 수 있다. 칸마다 최대 `--tries`번, 첫 성공에서 멈춘다(`--all-tries`면 전부). 큐브 출처: `--source vision|sim_truth|manual`.
 - 결과(`$OUT`): 시도마다 `<칸>_try<n>_success.webm|.mp4|.gif`(실패는 `_FAILED`), 성공을 이은 `combined.webm|.mp4`, 표가 든 `README.md`. 기록(`recordings/*.pkl`, `manifest.json`, `logs/`)이 남아 다시 그릴 수 있다: `-e RENDER_ONLY=1 -e RENDER_ARGS="--azimuth 240 --distance 1.2"`.
-- 기록 약 1분 + 그리기 약 1분(칸 하나, 빌드가 볼륨에 있을 때). 화면 구성: 왼쪽 3인칭 MuJoCo(기록한 진실 상태를 다시 그림), 오른쪽 D455 영상 + 검출, 아래 단계·체인 시간·큐브 높이·결과. `OpenCV: FFMPEG: tag 0x30385056/'VP80' is not supported ...` 경고는 무시해도 된다(.webm은 나온다).
+- 기록 약 1분 + 그리기 약 1분(칸 하나, 빌드가 볼륨에 있을 때). 화면 구성: 왼쪽 3인칭 MuJoCo(기록한 진실 상태를 다시 그림), 오른쪽 카메라(D415) 영상 + 검출, 아래 단계·체인 시간·큐브 높이·결과. `OpenCV: FFMPEG: tag 0x30385056/'VP80' is not supported ...` 경고는 무시해도 된다(.webm은 나온다).
 - **알려진 문제(`c1cb4dd`): 시도를 다 기록한 뒤 녹화 프로세스가 끝나면서 죽는다.**
   ```
   [record_grasp ...] cell1_...: SUCCESS stage=done 'done: cube held up at the L pose (rise 15.5 cm)' (...)
@@ -369,15 +369,15 @@ docker compose -f docker/compose.yaml run --rm -v "$OUT":/videos test \
 - 지금 근거로 쓰는 영상: `/home/bit/orca/workspaces/jax/_coord/videos_final/`(4칸 4/4 성공, 예전 약한 칸 (−0.415, 0.17, 15°) 포함, `combined.webm`). 예전 3/3: `_coord/videos/`.
 
 ### 10.2 카메라가 보는 칸: `scripts/camera_coverage.py`
-reach 164칸 × yaw 7개에 큐브를 놓고 시뮬레이터로 D455 영상을 그려 실제 검출기를 돌린다.
+reach 164칸 × yaw 7개에 큐브를 놓고 시뮬레이터로 D415 영상을 그려 실제 검출기를 돌린다.
 ```bash
 OUT=/tmp/jax_coverage
 docker compose -f docker/compose.yaml run --rm -v "$OUT":/out test bash -c \
   "source /build/install/setup.bash && python3 scripts/camera_coverage.py one --out /out/default"
-#   지금 모델 기본값(임시 자리): 164/164칸이 yaw 7개 모두에서 보임
+#   지금 모델 기본값(D415, 목 위 머리 임시 자리): 158/164칸이 yaw 7개 모두, 164칸이 어떤 yaw에서 보임
 ```
-- 다른 자리: `one --mount holder --pitch 45`, 머리 장착: `one --mount custom --parent <link> --xyz "x y z" --rpy "r p y" --name head --renders`. 홀더 피치 비교: `sweep`. RViz에 칸 표시: `rviz --csv /out/default/cells.csv`(호스트 RViz에 보내려면 `docker run`에 `--network host --ipc host`).
-- 결과: `summary.md`, `cells.csv`, `topview/*.png`, `renders/`. 지난 결과는 `/home/bit/orca/workspaces/jax/_coord/coverage/REPORT.md`.
+- 다른 자리: `one --mount holder --pitch 45`, 머리 장착: `one --mount custom --parent <link> --xyz "x y z" --rpy "r p y" --name head --renders`. 홀더 피치 비교: `sweep`. 임시 자리 찾기: `pose-sweep`(홀더 기하 피치 × 올림 × base y/x 옮김), `head-sweep`(어깨 하우징 꼭대기를 목 회전점으로 한 머리, 피치별, (a)·(b) 렌더). RViz에 칸 표시: `rviz --csv /out/default/cells.csv`(호스트 RViz에 보내려면 `docker run`에 `--network host --ipc host`).
+- 결과: `summary.md`, `cells.csv`, `topview/*.png`, `renders/`. D415 결과는 `/home/bit/orca/workspaces/jax/_coord/coverage_d415/REPORT.md`, D455 기록은 `_coord/coverage/REPORT.md`.
 
 ### 10.3 칸별 잡기 성공 지도: `scripts/cell_map.py`
 ROS 없이 체인 + MuJoCo를 칸마다 직접 돌린다(AK45 1 rad/s 추종 포함, 기본). 사용법은 [`CELL_MAP.md`](CELL_MAP.md).

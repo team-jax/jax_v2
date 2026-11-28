@@ -9,7 +9,8 @@
 | 항목 | 검증한 숫자 | 근거 |
 |---|---|---|
 | 칸별 잡기 성공 지도 | **98.6 %** (1456/1476): reach 164칸 × yaw −30/0/+30 × 3회(이상 1 + 실측 타이밍 2), AK45 1 rad/s 추종 포함. 바꾸기 전 체인 97.1 %, 짝비교 37 고침 / 14 깨짐(p = 0.0018) | `scripts/cell_map.py`, `_coord/cellmap/ANALYSIS.md`, [`CELL_MAP.md`](CELL_MAP.md) |
-| D455 임시 자리에서 보이는 칸 | **164/164칸**이 yaw 7개(−45…45°) 모두에서 검출. 마커 24–30 px, 거리 0.57–0.77 m, 최대 오차 2.19 mm / 0.90° | `scripts/camera_coverage.py`, `_coord/coverage/REPORT.md` |
+| D415 임시 자리에서 보이는 칸 (2026-11-28) | **158/164칸**이 yaw 7개(−45…45°) 모두, **164칸 전부**가 어떤 yaw에서는 검출(빠진 6칸은 화면 안 한 yaw의 ArUco 디코딩 누락). 마커 33–41 px, 거리 0.59–0.68 m, 최대 오차 2.12 mm / 0.42°. 자리: 어깨 하우징 꼭대기를 목 회전점으로 한 머리(목 25°, 0.09 m), 광축 수평 아래 55° | `scripts/camera_coverage.py`, `_coord/coverage_d415/REPORT.md` |
+| (기록) D455 임시 자리에서 보이는 칸 | **164/164칸**이 yaw 7개(−45…45°) 모두에서 검출. 마커 24–30 px, 거리 0.57–0.77 m, 최대 오차 2.19 mm / 0.90° | `scripts/camera_coverage.py`, `_coord/coverage/REPORT.md` |
 | vision_node 정확도 | 시뮬 5자세 최대 1.44 mm, 0.22° (기준 ≤ 3 mm, ≤ 1.5°) | ARCHITECTURE §5.3 |
 | 전체 스택으로 카메라 잡기 | **4/4 성공**(`cube_source: vision`): (−0.295, 0.27, 0°), 예전 약한 칸 (−0.415, 0.17, 15°), (−0.375, 0.43, 30°), (−0.335, 0.33, −30°). 들어 올림 14.9–15.5 cm, 체인 시간 = 실제 시간 | `_coord/videos_final/` |
 | 약한 칸 (ROS 스택, sim_truth) | (−0.415, 0.17, 15°): 1/9 → **4/4**(밀어 넣기 60스텝), 기준 칸 2/2 | `_coord/cellmap/ANALYSIS.md` §6 |
@@ -27,7 +28,7 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
 - 헤드리스 시연(SETUP §8): `/init` → `ready: presets [82.6, 15.7, 156.6, 113.7] deg …, table 47.2 cm`, `vision` 잡기 → `stage: done`, 들어 올림 15.3 cm, `SUCCEEDED`, 약 1분.
 - 실물 명령(로드맵 A3–A4)을 시뮬에서: AK45 1 +2° → 0°, 서보 9 +5°, `/can/servo/command` 직접 → 모두 `accepted: true`, `/can/estop` → `estop: holding last targets`.
 - 시연 녹화(SETUP §10.1, 칸 (−0.295, 0.27, 0°)): 잡기 `SUCCESS`(들어 올림 15.5 cm, 체인/실제 1.00) → 녹화 프로세스가 끝에서 abort(B7, 종료 코드 134) → `-e RENDER_ONLY=1`로 다시 돌려 `.webm`·`.mp4`·`.gif`·`combined`를 얻음.
-- 도구: `camera_coverage.py one` → 164/164, 2.19 mm / 0.90°(31 s). `cell_map.py map --sensing ideal --limit 3` → 9/9 `done`, `report` 정상.
+- 도구: `camera_coverage.py one` → 164/164, 2.19 mm / 0.90°(31 s, 그때 카메라는 D455; D415로 바꾼 뒤 기본값은 158/164, §1 표). `cell_map.py map --sensing ideal --limit 3` → 9/9 `done`, `report` 정상.
 - **확인하지 못한 것**: sudo 단계(드라이버·toolkit 설치, vcan0 만들기, systemd 유닛 설치 — 유닛 파일은 `systemd-analyze verify` 통과)와 창으로 보는 시연(SETUP §7: 호스트 vcan0와 X를 다른 작업이 쓰고 있어서). §7의 ROS 명령 자체는 §8에서 같은 것을 돌렸다. 실물 단계(로드맵 A)는 당연히 미확인.
 
 ## 2. 한 쪽 아키텍처 (자세한 것은 [`ARCHITECTURE.md`](ARCHITECTURE.md))
@@ -44,7 +45,7 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
                   ▼               ▼
                  can_node (C++, SocketCAN 유일) ── can0 1 Mbps ── AK45 ×4, STM32(서보 10 + 압력 6)
  init_service ── /init: 피드백 확인 → 정지 창 → 프리셋 측정 → set_preset → /can/arm → 서보 시작 자세 → 책상 높이
- vision_node  ── 컬러 + 정렬 뎁스 + TF → /vision/cube (base_link)        ◀── RealSense D455 (시뮬: sim_node)
+ vision_node  ── 컬러 + 정렬 뎁스 + TF → /vision/cube (base_link)        ◀── RealSense D415 (시뮬: sim_node)
  robot_state_publisher + joint_state_merger → TF, RViz
 ```
 
@@ -77,7 +78,8 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
 | **모터 목표 1 rad/s 제한 유지** | README 5.3 학습 모터의 속도 한계, 안전. 관측에는 제한 전 목표를 넣는다(학습과 같음). 시뮬·지도도 이 제한으로 따라간다: 빼면 지도가 낙관적(99.3 % vs 97.1 %) | ARCH §5.5, CELL_MAP |
 | **시뮬 no-slip + 손가락–큐브 condim 4**(torsion 0.005 m, μ 2.0) | no-slip(`noslip_iterations = 10`): 없으면 접촉이 하중에 밀려 큐브가 손에서 샘. condim 4: 실물 큐브는 고무로 싸였고 12 mm 패드라 접촉이 면 → 비틀림 마찰. 약한 칸 18/45 → 34/45, 지도 전체는 차이 작음(고침이 아니라 충실도). μ 2.5는 소용없음 | `jax_sim.world.WorldParams`, ARCH §5.5 |
 | **가려짐 메우기** | 잡고 드는 동안 손이 마커를 3.5–7 s 가림. 쥔 상태(엄지 + 손가락 1·2 중 하나 ≥ 0.3 N)면 `큐브 = 손끝 중점(보낸 목표 순운동학) + 오프셋`. 쥐기 0.12 s 전에 가려진 경우는 쥠이 생기는 스텝에서 마지막 valid 프레임(1.5 s 이내, 카메라 살아 있음)으로 오프셋을 잡음. 안 맞으면 "못 봄" | `jax_robot.grasp_logic.VisionCube`, ARCH §5.5, TODO #9 |
-| **D455 임시 자리**(머리 URDF 전까지) | 최종 자리는 로봇 머리지만 머리 URDF가 없다. 홀더 기하로 피치 65° + 0.16 m 올린 자세가 스윕에서 가장 좋음(164/164). 실물 홀더(`camera_mount:=holder`, 기본 45°)는 107/164. IMU로 기울기 잡기는 사용자가 보류 | `jax_description/urdf/jax.urdf.xacro`, ARCH §5.3, TODO #3 |
+| **D415 + 머리 임시 자리**(2026-11-28, 머리 URDF 전까지) | 카메라를 D415로 바꿈(화각 69°, IMU 없음). 최종 자리는 로봇 머리. 사용자: 목은 어깨 하우징 꼭대기에서 수직으로부터 25° 기움. 임시 자리 = 그 목 0.09 m 위, 광축 수평 아래 55°(158/164, 어떤 yaw로는 164). "머리 앞을 보는" 25°는 0칸, "목을 따라 내려다보는" 65°는 144칸. 홀더 기하 스윕(피치 45–80°, 올림 0–0.24 m, ±0.15 m)은 최고 143칸 | `jax_description/urdf/jax.urdf.xacro`, ARCH §5.3, TODO #3 |
+| (기록) **D455 임시 자리**(2026-11-27) | 최종 자리는 로봇 머리지만 머리 URDF가 없다. 홀더 기하로 피치 65° + 0.16 m 올린 자세가 스윕에서 가장 좋음(164/164). 실물 홀더(`camera_mount:=holder`, 기본 45°)는 107/164. IMU로 기울기 잡기는 사용자가 보류 | `jax_description/urdf/jax.urdf.xacro`, ARCH §5.3, TODO #3 |
 | **DDS: UDP 기본, SHM은 카메라 길만** | Fast DDS 2.14 SHM은 새 참가자에 처음 쓸 때 송신 뮤텍스 안에서 333 ms를 잔다 → can_node 출력 330–400 ms 끊김 → `NeedsRearm`. UDP만이면 38 ms. 영상(1.2 MB)은 SHM 16 MB 세그먼트가 아니면 UDP에서 빠짐 → sim_node/RealSense 드라이버와 vision_node만 SHM | `docker/fastdds_*.xml`, ARCH §7.1 |
 | 그 밖(2026-11-26) | 서보·AK45 대응과 부호는 v1 표(실물 확인 전), 비상정지 = 마지막 위치 유지, 잡기 = ROS 2 액션, can_node만 C++, 카메라 위치는 URDF에, 책상 높이는 파라미터 아님(사양 47.25 cm, init이 ±1 cm 검사) | ARCH §9 |
 
@@ -157,7 +159,7 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 - 펌웨어: 압력 주기는 펌웨어 10 Hz(모델 60 Hz; `FSR_PERIOD_MS` ≤ 20 권장), 브랜치 `feature/fsr-pressure-sensors`를 보드에 올렸는지 확인.
 - **합격**: 패드마다 누르면 맞는 손가락의 `/finger/pressure` 값만 오름, 0.3 N 근처에서 데이터시트와 보정 차이를 기록, θ와 μ 기록.
 
-### A7. RealSense D455를 `robot.launch.py`에
+### A7. RealSense D415를 `robot.launch.py`에
 지금은 드라이버가 런치에도 이미지에도 없다. 코드 변경(시험: `jax_bringup` + 전체 한 번):
 1. `docker/Dockerfile`에 `ros-jazzy-realsense2-camera`(librealsense2 포함). compose dev에 USB 장치 넘기기: `devices: [/dev/bus/usb:/dev/bus/usb]`, `device_cgroup_rules: ['c 189:* rmw']`(ARCHITECTURE §7).
 2. `robot.launch.py`에 `realsense2_camera`의 `rs_launch.py`를 넣는다:
@@ -165,12 +167,13 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
    - **`align_depth.enable: true`**(없으면 `/vision/cube`가 없다).
    - **SHM 프로필**: vision.launch.py처럼 `additional_env={"FASTRTPS_DEFAULT_PROFILES_FILE": $JAX_SHM_PROFILES_FILE}`.
    - TF는 URDF(robot_state_publisher)가 낸다 → 드라이버 `publish_tf: false`, 프레임 이름(`camera_color_optical_frame`)이 같은지 확인.
-   - 컬러 **1280×720** 고려: 848×480에서 마커가 24–30 px(fx 424)로 작다. 1280×720이면 fx ≈ 640, 약 1.5배. 뎁스는 848×480으로 둔다(D455 Min-Z: 848 px ≈ 35 cm, 1280×720 ≈ 52 cm; 큐브까지 0.57–0.77 m). 1280×720 rgb8은 2.8 MB로 SHM `maxMessageSize` 4 MB 안.
+   - 컬러 **1280×720** 고려: 848×480에서 마커가 33–41 px(D415 fx ≈ 617)다. 1280×720이면 fx ≈ 931, 약 1.5배. 뎁스는 848×480으로 둔다(D415 Min-Z: 848 px ≈ 30 cm, 1280×720 ≈ 45 cm; 큐브까지 0.59–0.68 m라 어느 쪽도 괜찮다). 1280×720 rgb8은 2.8 MB로 SHM `maxMessageSize` 4 MB 안.
+   - D415는 **롤링 셔터**(컬러·뎁스 이미저)다. 팔이 빨리 움직일 때 영상이 휠 수 있으니 잡는 동안 마커가 흔들리면 노출을 짧게 한다. 정렬 뎁스는 좌우 약 31 px, 위아래 약 16 px 가장자리에 값이 없다(뎁스 화각 65°×40° < 컬러 69°×42°).
    - 파라미터 이름은 드라이버 버전마다 다르다: `ros2 launch realsense2_camera rs_launch.py --show-args`로 확인.
 - **합격**: `ros2 topic hz /camera/camera/color/image_raw` ≈ 30 Hz, 큐브를 기준 자리에 놓으면 `/vision/cube` `valid: true`가 ≈ 30 Hz.
 
 ### A8. 카메라 장착 자세와 외부 보정 확인(#3, #4)
-- 실물 카메라가 **어디에 붙는지**에 맞춰 URDF 인자를 준다. 모델 기본값(임시 자리, 피치 65° + 0.16 m)은 실물에 없는 자리다. 실물 홀더면 `camera_mount:=holder camera_pitch_deg:=<잰 각도>`(45°에서 107/164칸), 임시 자리와 같은 거치대를 만들면 기본값 그대로.
+- 실물 카메라가 **어디에 붙는지**에 맞춰 URDF 인자를 준다. 모델 기본값(임시 자리: 어깨 하우징 꼭대기의 목 위 머리, 광축 55°)은 실물에 없는 자리다. 실물 홀더면 `camera_mount:=holder camera_pitch_deg:=<잰 각도>`(D415는 45°에서 20/164칸뿐 — 화각이 좁아 스탠드 가운데서는 오른쪽 칸이 화면 밖), 임시 자리와 같은 거치대를 만들면 기본값 그대로.
 - **지금 런치는 카메라 xacro 인자를 넘기지 않는다**(`description.launch.py`가 인자 없이 xacro 처리). 기본값이 아니면 먼저 런치 인자를 robot_state_publisher에 넘기도록 고친다(시뮬도 같은 이름의 sim_node 파라미터).
 - 그 자세로 `camera_coverage.py one --mount holder --pitch <각도>`(SETUP §10.2)로 보이는 칸을 다시 본다.
 - 확인: 큐브를 줄자로 잰 자리 5곳(기준 (−0.285, 0.26)과 네 모서리)에 놓고 `/vision/cube`와 비교. 설치 각도 1° 오차가 50 cm에서 약 9 mm다.
@@ -203,9 +206,9 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 
 ## 7. 로드맵 C — 사용자가 미룬 것
 
-### C1. IMU로 카메라 기울기 (보류, 사용자 2026-11-27)
+### C1. IMU로 카메라 기울기 (보류, 사용자 2026-11-27) — **D415에는 IMU가 없다**(2026-11-28 D415로 바꿈): 이 계획은 외부 IMU를 머리에 달 때만 쓸 수 있다
 명세 `_coord/d455-imu.md`. 요약:
-- 위치는 URDF 링크(`camera_parent` → `camera_mount`, `camera_xyz`), **피치·롤은 D455 내장 IMU로 실행 중에** 정하고, yaw는 인자(`camera_yaw_deg`)로 준다. IMU는 중력만 보므로 **절대 피치·롤만** 알고 yaw는 모른다.
+- 위치는 URDF 링크(`camera_parent` → `camera_mount`, `camera_xyz`), **피치·롤은 IMU로 실행 중에**(당시 D455 내장 IMU; D415는 없음) 정하고, yaw는 인자(`camera_yaw_deg`)로 준다. IMU는 중력만 보므로 **절대 피치·롤만** 알고 yaw는 모른다.
 - URDF: 피치·롤을 고정하지 않고 revolute 관절(`camera_pitch_joint`, `camera_roll_joint`)로 두어 `/joint_states`로 움직임 → TF·RViz가 따라감.
 - `camera_pose` 노드: `/camera/camera/accel/sample`, `/camera/camera/gyro/sample`(드라이버) → 상보 필터(가속도 = 중력, 짧은 시간은 자이로) → 관절각 ≥ 30 Hz(IMU stamp), 상태(valid, 정지/움직임, 퍼짐). IMU↔카메라 외부값은 TF/드라이버에서, 추정하지 않음.
 - init_service: arm 전에 유효하고 정지한 추정이 필요. 뎁스로 잰 책상 평면 기울기와 IMU 기울기가 **2° 넘게 다르면 거부**(두 각도를 메시지에).
@@ -216,11 +219,11 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 손에 ArUco 마커를 붙이고 팔을 여러 자세로 움직인다(순운동학으로 마커의 `base_link` 자세를 앎) → 카메라로 검출 → 최소제곱으로 `base_link ← 카메라`를 푼다. IMU와 달리 **yaw와 위치까지** 푼다. TODO #4의 보정 도구가 이것이다.
 
 ### C3. 머리 URDF
-머리 링크가 생기면 xacro 인자 `camera_mount:=custom`, `camera_parent:=<머리 링크>`, `camera_xyz`, `camera_rpy`(D455 원점 = 케이스 아래 나사면, x 앞·y 왼쪽·z 위)를 머리 장착값으로 바꾼다. robot_state_publisher와 sim_node에 같은 값을 준다(A8의 런치 인자 전달 필요).
+머리 링크가 생기면 xacro 인자 `camera_mount:=custom`, `camera_parent:=<머리 링크>`, `camera_xyz`, `camera_rpy`(D415 원점 = 케이스 아래 나사면, x 앞·y 왼쪽·z 위)를 머리 장착값으로 바꾼다. robot_state_publisher와 sim_node에 같은 값을 준다(A8의 런치 인자 전달 필요).
 ```bash
 docker compose -f docker/compose.yaml run --rm -v /tmp/jax_coverage:/out test bash -c \
   "source /build/install/setup.bash && python3 scripts/camera_coverage.py one --mount custom \
    --parent <head_link> --xyz 'x y z' --rpy 'r p y' --name head --renders --out /out/head"
 ```
 - 머리가 관절로 움직이면 시뮬과 coverage 도구는 거부한다(카메라를 세계에 고정) → B4와 움직이는 부모 지원이 먼저.
-- **합격**: 보이는 칸 수(지금 164/164와 비교), 렌즈 앞 가림 0, 그 뒤 A8 확인.
+- **합격**: 보이는 칸 수(지금 기본값 158/164 모든 yaw, 164 어떤 yaw와 비교), 렌즈 앞 가림 0, 그 뒤 A8 확인. 사용자가 말한 목(어깨 하우징 꼭대기, 25°)이면 `camera_coverage.py head-sweep --neck-tilt 25 --head-length <m>`로 피치별 칸 수와 (a)·(b) 렌더를 바로 본다.

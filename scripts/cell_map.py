@@ -242,7 +242,7 @@ class _Probe:
 
 
 def sim_holder_pose():
-    """base_link <- Holder as sim_node places it (jax_description xacro defaults = the D455 placeholder mount).
+    """base_link <- Holder as sim_node places it (jax_description xacro defaults = the placeholder camera mount).
     Needs the built workspace (source /build/install/setup.bash)."""
     from ament_index_python.packages import get_package_share_directory
     from jax_sim.camera import model_frames, xacro_mappings
