@@ -1,5 +1,5 @@
 """Fast DDS transport split (docs/ARCHITECTURE.md §7.1): every process talks UDPv4; shared memory only on the camera
-image path (sim_node / the camera driver -> vision_node). Zombie shared-memory files are cleaned when containers start."""
+image path (sim_node / the RealSense driver -> vision_node). Zombie shared-memory files are cleaned when containers start."""
 import importlib.util
 import os
 import xml.etree.ElementTree as ET
@@ -99,11 +99,27 @@ def test_vision_node_inherits_without_a_shm_profile(monkeypatch):
     assert PROFILE not in extra_env(vis[0])
 
 
+def realsense_driver():
+    rs = [n for n in nodes(load(REPO / "src/jax_bringup/launch/robot.launch.py"))
+          if n.node_executable == "realsense2_camera_node"]
+    assert len(rs) == 1
+    return rs[0]
+
+
+def test_realsense_driver_gets_the_shm_profile(monkeypatch):
+    """The real robot's image publisher (RealSense driver) talks to vision_node over SHM, as sim_node does."""
+    monkeypatch.setenv("JAX_SHM_PROFILES_FILE", "/some/fastdds_shm.xml")
+    assert extra_env(realsense_driver()) == {PROFILE: "/some/fastdds_shm.xml"}
+    monkeypatch.delenv("JAX_SHM_PROFILES_FILE")
+    assert PROFILE not in extra_env(realsense_driver())
+
+
 def test_no_other_stack_node_overrides_the_profile(monkeypatch):
     monkeypatch.setenv("JAX_SHM_PROFILES_FILE", "/some/fastdds_shm.xml")
+    camera_path = {"vision_node", "realsense2_camera_node"}
     for name in ("sim.launch.py", "robot.launch.py"):
         others = {n.node_executable: extra_env(n) for n in nodes(load(REPO / "src/jax_bringup/launch" / name))
-                  if n.node_executable != "vision_node"}
+                  if n.node_executable not in camera_path}
         assert "can_node" in others
         assert {k: v for k, v in others.items() if PROFILE in v} == {}, name
 

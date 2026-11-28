@@ -110,3 +110,12 @@ def test_shoulder_height():
     r = robot()
     child = r.joint_map["shoulder_pitch_to_shoulder_roll"].child   # parent is Holder, not base_link
     assert abs(chain(r, "base_link", child)[2, 3] - 1.2125) < 1e-6
+
+
+def test_xacro_args_list_matches_the_model():
+    """jax_common.xacro_args.ARGS (what JAX_XACRO_ARGS may name) = the arguments jax.urdf.xacro declares."""
+    import re
+    from jax_common import xacro_args
+    with open(XACRO) as f:
+        declared = re.findall(r'<xacro:arg\s+name="(\w+)"', f.read())
+    assert sorted(declared) == sorted(xacro_args.ARGS)

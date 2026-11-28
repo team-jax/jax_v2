@@ -3,8 +3,8 @@
 #        X11 is passed through for rqt_image_view / RViz (host: xhost +local:docker).
 # sim  : MuJoCo simulator with a viewer window, on the host's vcan0 (host: sudo ip link add dev vcan0 type vcan).
 # DDS  : every process defaults to UDPv4 (docker/fastdds_udp.xml). Shared memory only on the camera image path:
-#        the sim service (sim_node) and vision_node (its launch file reads JAX_SHM_PROFILES_FILE) use
-#        docker/fastdds_shm.xml. Shared memory stalled can_node's writes 330-400 ms during participant-join storms
+#        the sim service (sim_node), the RealSense driver and vision_node (their launch files read
+#        JAX_SHM_PROFILES_FILE) use docker/fastdds_shm.xml. Shared memory stalled can_node's writes 330-400 ms during participant-join storms
 #        (docs/ARCHITECTURE.md §7.1).
 # dev/sim share the host IPC namespace: the camera frames go sim -> dev over shared memory, which fails between
 #        containers with separate /dev/shm (discovery works, data never arrives).
@@ -16,8 +16,18 @@
 # web  : the dashboard (src/jax_web web_node) on http://<robot PC>:8080, beside sim/dev or the real stack:
 #        `docker compose -f docker/compose.yaml up web` (after the build in the sim/dev container has finished).
 #        Host network (LAN port) + host IPC and the SHM profile: it takes the camera image like vision_node.
-#        JAX_XACRO_ARGS: the stack's jax.urdf.xacro arguments when they are not the defaults ("k:=v k2:=v2").
 #        web_node runs as PID 1 (exec), so `docker compose stop web` reaches its SIGTERM handler.
+# robot: the real robot's stack container = dev + the RealSense D415 (profile robot: only `run robot` / `up robot`
+#        start it, so the sim workflow's dev container gets no host devices). librealsense2 from the ROS apt repo
+#        (2.59) uses the kernel's V4L2 backend: the D415 appears as /dev/video* (major 81) and its USB device under
+#        /dev/bus/usb (major 189). Host /dev is bind-mounted, so the nodes of a camera plugged in (or re-enumerated
+#        after a reset) later appear too; the cgroup rules allow just those two majors. Root in the container needs
+#        no host udev rules (those are for non-root host tools). No camera: the driver waits, the rest runs.
+#        If librealsense still finds no device with the camera plugged in: add `privileged: true` (docs/SETUP.md §11).
+# JAX_XACRO_ARGS: the camera mount, jax.urdf.xacro arguments "k:=v k2:=v2" (empty = the model's defaults). One
+#        setting for robot_state_publisher (description.launch.py), sim_node and web_node: dev, robot, sim and web
+#        take it from the host's environment (`JAX_XACRO_ARGS="camera_mount:=holder camera_pitch_deg:=55" docker
+#        compose ...`); the mount only moves frames, the real intrinsics come from the driver's camera_info.
 # Build artifacts live in the jax_build volume (/build), not in the repo.
 services:
   dev:
@@ -42,9 +52,18 @@ services:
       - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
       - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_udp.xml   # UDPv4 only (see DDS above)
-      - JAX_SHM_PROFILES_FILE=/ws/docker/fastdds_shm.xml            # vision_node only: 16 MB SHM, whole camera frames
+      - JAX_SHM_PROFILES_FILE=/ws/docker/fastdds_shm.xml            # vision_node + RealSense driver: 16 MB SHM
+      - JAX_XACRO_ARGS=${JAX_XACRO_ARGS:-}                           # camera mount (see JAX_XACRO_ARGS above)
     stdin_open: true
     tty: true
+  robot:
+    extends: dev                  # the same container, plus the camera (see robot above)
+    profiles: ["robot"]
+    volumes:
+      - /dev:/dev                 # hotplugged /dev/video* and /dev/bus/usb nodes appear in the container
+    device_cgroup_rules:
+      - "c 81:* rmw"              # video4linux: the D415's UVC streams (librealsense V4L2 backend)
+      - "c 189:* rmw"             # USB devices: the D415's control interface
   sim:
     image: jax:jazzy
     network_mode: host
@@ -64,6 +83,7 @@ services:
       - __NV_PRIME_RENDER_OFFLOAD=1          # hybrid laptops: draw GLX windows on the NVIDIA GPU
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
       - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # sim_node publishes the camera: 16 MB SHM segments
+      - JAX_XACRO_ARGS=${JAX_XACRO_ARGS:-}                           # camera mount: the rendered camera = the stack's
     command: >
       bash -c "scripts/build.sh && source /build/install/setup.bash && cd /tmp &&
                ros2 run jax_sim sim_node --ros-args -p viewer:=true -p can_interface:=vcan0"

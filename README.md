@@ -26,13 +26,13 @@ JAX 로봇 팔(AK45-36 4개 + 서보 10개 + 압력 센서 6개 + Intel RealSens
 | `src/jax_interfaces` | 메시지·서비스·액션 (`MotorCommand`, `CommandResult`, `Ak45Feedback`, `Pressure*`, `CubeState`, `Init`, `SetPreset`, `SimReset`, `SimFault`, `Grasp`) |
 | `src/jax_can` | `can_node`(C++): SocketCAN을 여는 유일한 프로세스. 인코딩·송신 허용 목록·arm/비상정지·모터 보호·AK45 10 Hz 유지 재송신 |
 | `src/jax_devices` | `ak45_node`, `finger_node`, `servo_node`: 프리셋, 로봇 각도 ↔ 모터 각도, 관절 한계, 명령 결과 중계, 압력(`/finger/pressure`) |
-| `src/jax_common` | ROS 없는 공용 코드: `config/joints.yaml`(모터 ↔ 관절 ↔ Isaac 번호, 부호, 서보 영점, 한계), 압력 프레임 해석 |
+| `src/jax_common` | ROS 없는 공용 코드: `config/joints.yaml`(모터 ↔ 관절 ↔ Isaac 번호, 부호, 서보 영점, 한계), 압력 프레임 해석, 카메라 장착 env `JAX_XACRO_ARGS` 해석(`xacro_args`) |
 | `src/jax_description` | `jax.urdf.xacro` = robot_v3 + D415(카메라 장착 xacro 인자), `description.launch.py`(robot_state_publisher) |
 | `src/jax_policy` | ROS 없는 잡기 체인: 들어올리기 경로·조회표, ONNX 정책, 쥐기·들기 IK, ㄴ자 복귀, 완료 판정 |
 | `src/jax_robot` | `init_service`(`/init`), `robot_service`(`/robot/grasp` 액션, 60 Hz), `joint_state_merger`(RViz용 `/joint_states`) |
 | `src/jax_vision` | `vision_node`: ArUco 마커 + 정렬 뎁스 + TF → `/vision/cube` |
 | `src/jax_sim` | `sim_node`: vcan0 뒤의 MuJoCo 시뮬레이터(AK45·STM32 흉내, D415 영상, `/sim/reset`, `/sim/fault`) |
-| `src/jax_bringup` | `sim.launch.py`(vcan0) / `robot.launch.py`(can0), RViz 설정, DDS·런치 시험 |
+| `src/jax_bringup` | `sim.launch.py`(vcan0) / `robot.launch.py`(can0 + RealSense D415 드라이버), RViz 설정, DDS·런치·카메라 장착 시험 |
 | `models/` | `robot_v3`(URDF_1109 + 메시), `deploy`(ONNX 정책, 조회표 `.npz`) — 둘 다 JaxIsaacLab에서 가져옴(`SOURCE.md`) |
 | `docker/` | `Dockerfile`(이미지 `jax:jazzy`), `compose.yaml`(dev/sim/test), Fast DDS 프로필, `entrypoint.sh` |
 | `scripts/` | `test.sh`, `build.sh`, `host_setup.sh`(호스트 점검), `record_grasp_stack.sh`(시연 영상), `cell_map.py`, `camera_coverage.py` 등 |

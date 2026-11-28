@@ -8,8 +8,10 @@
      plate turn. Above 45 deg the drawn clamp therefore cuts into the stand's top bar (55-75 deg: 19-40 mm; none at
      35; drawing only, scripts/camera_coverage.py reports it). -->
 <robot name="jax" xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <!-- Camera mount (user, 2026-11-27). Pass the same values to every reader of this model that does not run with the
-       defaults: robot_state_publisher (xacro mappings) and sim_node (parameters of the same names).
+  <!-- Camera mount (user, 2026-11-27). One setting for every reader of this model: env JAX_XACRO_ARGS
+       ("camera_mount:=holder camera_pitch_deg:=55", jax_common.xacro_args), read by description.launch.py
+       (robot_state_publisher), sim_node and web_node; docker/compose.yaml passes it to their containers.
+       jax_common.xacro_args.ARGS lists these arguments (test_description checks it).
        camera_mount custom (default): the D415 macro origin (its bottom screw face: x forward, y left, z up) is placed
          at camera_xyz / camera_rpy in link camera_parent, like any sensor_d415 origin; camera_pitch_deg is ignored
          and the holder stays as robot_v3 exports it.

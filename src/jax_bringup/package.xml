@@ -3,7 +3,7 @@
 <package format="3">
   <name>jax_bringup</name>
   <version>0.1.0</version>
-  <description>Launch files: sim.launch.py (vcan0 + simulator) and robot.launch.py (can0)</description>
+  <description>Launch files: sim.launch.py (vcan0 + simulator) and robot.launch.py (can0 + RealSense D415)</description>
   <maintainer email="noreply@example.com">jax</maintainer>
   <license>Proprietary</license>
   <exec_depend>jax_can</exec_depend>
@@ -11,11 +11,18 @@
   <exec_depend>jax_devices</exec_depend>
   <exec_depend>jax_robot</exec_depend>
   <exec_depend>jax_vision</exec_depend>
+  <exec_depend>realsense2_camera</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <test_depend>python3-pytest</test_depend>
   <test_depend>python3-yaml</test_depend>
+  <test_depend>python3-numpy</test_depend>
+  <test_depend>jax_sim</test_depend>
+  <test_depend>jax_web</test_depend>
+  <test_depend>xacro</test_depend>
+  <test_depend>tf2_ros_py</test_depend>
+  <test_depend>urdfdom_py</test_depend>
   <export>
     <build_type>ament_python</build_type>
   </export>

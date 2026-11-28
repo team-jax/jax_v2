@@ -3,7 +3,7 @@
 <package format="3">
   <name>jax_description</name>
   <version>0.1.0</version>
-  <description>Robot model: robot_v3 (URDF_1109, unchanged) + RealSense D455 on the stand holder</description>
+  <description>Robot model: robot_v3 (URDF_1109, unchanged) + RealSense D415 (camera mount: env JAX_XACRO_ARGS)</description>
   <maintainer email="noreply@example.com">jax</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -11,6 +11,7 @@
   <exec_depend>realsense2_description</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>jax_common</exec_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>urdfdom_py</test_depend>
   <test_depend>python3-numpy</test_depend>

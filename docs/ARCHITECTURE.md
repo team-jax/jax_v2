@@ -230,7 +230,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 - 정책은 손가락으로 쥐는 동안에도 60 Hz로 큐브 위치를 받는다. 가려진 구간에서는 `valid=false`를 보내고, 어떻게 메울지는 `robot_service`가 정한다.
 - 카메라는 **Intel RealSense D415**다(2026-11-28 사용자 결정; 그 전 D455, 아래 "D455 기록"). 최종 위치는 로봇 **머리**인데 머리 URDF가 아직 없다. 그래서 모델 기본값은 **임시 자리**다: `camera_mount:=custom`, base_link 안 고정 자세로, 회전점 = 팔 **어깨 하우징 꼭대기**(robot_v3 Shoulder_Pitch/Shoulder_Roll 메시 꼭대기, base (−0.2375, 0.0024, 1.250), 문서 (0.0024, 0.2475, 1.245)) — **실제 목 자리가 아니다**(사용자 2026-11-28 정정: 목은 몸통 가운데 꼭대기; 머리 URDF 나온 뒤 그 자리로 다시 평가), 목이 수직에서 책상 쪽으로 25° 기울고, D415 원점이 목을 따라 0.09 m 위, 광축은 수평 아래 **55°**로 책상(base −y)을 본다. D415 원점(케이스 아래 나사면) xyz (−0.2374901, −0.0356438, 1.3315678) m, rpy (0, 55°, −90°). **머리 URDF가 생기면 `camera_parent`·`camera_xyz`·`camera_rpy`만 머리 장착값으로 바꾼다.** 스탠드 가운데의 **홀더**(robot_v3 링크 `Holder`)는 `camera_mount:=holder`로 남아 있다(기울기만 조절, 기본 45° = robot_v3 판 각도). 외부 보정은 아직이다 → [TODO](TODO.md) #3–5.
   - **카메라 위치는 로봇 모델(`jax_description`, URDF/xacro)에 링크로 넣는다**(2026-11-26 사용자 결정). vision_node는 TF로 큐브를 로봇 좌표로 바꾸고, 시뮬레이터와 RViz도 같은 모델을 쓴다. 따로 노는 설정 파일은 두지 않는다.
-  - **xacro 인자**(sim_node는 같은 이름의 파라미터, 비우면 xacro 기본값; 기본값이 아니면 robot_state_publisher(xacro mappings)와 sim_node에 같은 값을 줘야 한다):
+  - **xacro 인자** — 설정은 env **`JAX_XACRO_ARGS`** 하나(`"camera_mount:=holder camera_pitch_deg:=55"`, 비우면 xacro 기본값; 2026-11-28, `jax_common.xacro_args`). 읽는 곳: `description.launch.py`(robot_state_publisher, 런치 인자 `xacro_args`의 기본값), sim_node(같은 이름의 파라미터가 있으면 그 위에 덮고 env와 다르면 경고), web_node(`/robot.urdf`). compose가 dev·robot·sim·web 서비스에 넘긴다. 형식이 틀리거나 없는 인자 이름이면 셋 다 거부한다. 장착 인자는 프레임만 옮기고, 실물의 내부 파라미터는 드라이버 `camera_info`다:
     - `camera_mount`: `custom`(기본, 위 임시 자리) 또는 `holder`.
     - `camera_pitch_deg`(holder, 기본 **45**): 광축이 수평 아래로 이루는 각. 홀더의 회전축(base x 방향, base (y −0.089, z 1.262)를 지남, Holder_1.dae 회전 원판의 볼트 원)으로 돈다. 45가 robot_v3가 내보낸 판 각도이고, 45에서는 홀더가 robot_v3 그대로 그려진다.
     - `camera_parent`(기본 `base_link`), `camera_xyz`·`camera_rpy`(custom, 기본 = 위 임시 자리): sensor_d415 원점(케이스 아래 나사면, x 앞·y 왼쪽·z 위)을 그 링크 안 이 위치·자세에 둔다. custom이면 `camera_pitch_deg`는 쓰지 않고 홀더는 robot_v3 그대로 그려지므로, 기본값(임시 자리)에서는 RViz에서 카메라가 팔 어깨 위에 떠 있다(임시 자리라서; 실제 목은 몸통 가운데).
@@ -425,7 +425,7 @@ action/Grasp.action      string cube_source(vision|sim_truth|manual), float64 dx
 - 추가 패키지: `can-utils`, `ros-jazzy-pinocchio`, `ros-jazzy-diagnostic-updater`, RealSense(`ros-jazzy-librealsense2`, `ros-jazzy-realsense2-camera`), pip `onnxruntime`
 - 실행 옵션:
   - `--network host`: 호스트의 `can0`이 보이고, ROS DDS도 같은 네트워크로 쓴다.
-  - RealSense: USB 장치를 넘겨준다(`/dev/bus/usb`, `--device-cgroup-rule 'c 189:* rmw'`).
+  - RealSense: compose `robot` 서비스(dev + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`, `c 189:* rmw`). ROS apt의 librealsense2 2.59는 커널 V4L2 백엔드라 `/dev/video*`(81)와 `/dev/bus/usb`(189)가 둘 다 필요하다. 바인드라서 나중에 꽂거나 리셋으로 다시 잡힌 장치도 보인다. 드라이버는 `robot.launch.py`의 `realsense2_camera_node`(SETUP §11).
   - `can0` 설정(`ip link set can0 up type can bitrate 1000000`)은 **호스트**에서 한다. 컨테이너에 NET_ADMIN을 주지 않는다.
 - 레포 구성:
 
@@ -471,7 +471,7 @@ docs/ARCHITECTURE.md
 ### 7.1 DDS 전송 (Fast DDS 2.14) [결정 2026-11-27]
 
 - **기본은 UDPv4만 쓴다**(`docker/fastdds_udp.xml`, compose의 `FASTRTPS_DEFAULT_PROFILES_FILE`, dev·test 컨테이너).
-- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 나중에 RealSense 드라이버)과 받는 쪽(vision_node). vision_node는 `jax_vision/launch/vision.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
+- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 실물에서는 `robot.launch.py`의 RealSense 드라이버)과 받는 쪽(vision_node). vision_node는 `jax_vision/launch/vision.launch.py`가, RealSense 드라이버는 `robot.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
 - 시험 컨테이너도 기본은 UDP다. 영상 시험(`jax_vision/test`)은 파일마다 SHM 프로필을 정한다.
 - 이유(데모 2026-11-27, 호스트 네트워크 + ipc host):
   - 새 참가자가 들어올 때(join storm) `can_node`가 DDS 안에서 330–400 ms 멈췄다. 그동안 `/can/ak45/feedback`(타이머)과 `/can/pressure_raw`가 함께 끊겼고, 커널 CAN 기록에서는 버스가 멀쩡했다. 무장 중이면 NoFeedback → NeedsRearm이 된다(잡기 거부 "AK45 1-4 NeedsRearm"). 같은 때 ak45_node도 `__rmw_publish → … → RTPSWriter::send_nts → pthread_mutex_lock`에서 400 ms 멈췄다(py-spy).

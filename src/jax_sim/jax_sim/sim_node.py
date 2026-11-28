@@ -1,7 +1,9 @@
 """sim_node: a MuJoCo robot that looks like the real hardware to the stack.
 
 - vcan0 (parameter can_interface): fake AK45 x4 and STM32 board (ak45_emu, stm_emu).
-- RealSense-like topics /camera/camera/... rendered from the jax_description camera pose.
+- RealSense-like topics /camera/camera/... rendered from the jax_description camera pose (mount: env JAX_XACRO_ARGS,
+  as robot_state_publisher and web_node). /sim/status carries that pose as rendered: camera_xyz, camera_rot (row-major
+  3x3), base_link <- camera_color_optical_frame.
 - Ground truth only on /sim/truth/* (the stack must not use it); /sim/reset, /sim/fault.
 Runs in wall-clock real time (the stack uses wall time). Threads: physics (0.002 s steps,
 catch-up capped; after every step it hands the AK45 feedback / STM pressure frames to can_feeder),
@@ -42,7 +44,7 @@ from jax_interfaces.srv import SimFault, SimReset
 from jax_sim import can_feeder
 from jax_sim.ak45_emu import Ak45Emulator
 from jax_sim.camera import (CX, CY, FX, FY, HEIGHT, OPTICAL_FRAME, WIDTH, XACRO_ARGS, SimCamera, model_frames,
-                            world_pose, xacro_mappings)
+                            mount_args, world_pose)
 from jax_sim.cube import sample_cube
 from jax_sim.stm_emu import StmEmulator
 from jax_sim.world import TIMESTEP, World, WorldParams
@@ -69,15 +71,18 @@ class SimNode(Node):
         truth_hz = float(p("truth_hz", 30.0).value)
         joints_file = p("joints_file", "").value or default_table_path()
         random_cube = bool(p("random_cube", True).value)
-        # camera mount (jax.urdf.xacro arguments, XACRO_ARGS); unset = the model's defaults (the custom
-        # placeholder pose: holder geometry at 65 deg, raised 0.16 m).
-        # Give robot_state_publisher the same.
-        cam_args = {}
-        for name in XACRO_ARGS:
-            v = p(name, "", ParameterDescriptor(dynamic_typing=True)).value
-            if v not in ("", None):
-                cam_args[name] = v
-        cam_args = xacro_mappings(cam_args)
+        # camera mount (jax.urdf.xacro arguments): env JAX_XACRO_ARGS, the setting robot_state_publisher and web_node
+        # use (jax_common.xacro_args); unset = the model's defaults (the head placeholder pose). The parameters of
+        # the same names (XACRO_ARGS) go on top, for a sim-only look.
+        try:
+            cam_args, differ = mount_args({n: p(n, "", ParameterDescriptor(dynamic_typing=True)).value
+                                           for n in XACRO_ARGS})
+        except ValueError as e:
+            raise RuntimeError(str(e))
+        if differ:
+            self.get_logger().warn(f"camera mount parameters {', '.join(differ)} differ from JAX_XACRO_ARGS: "
+                                   "robot_state_publisher (TF for vision_node) and web_node follow the env, so the "
+                                   "stack sees the camera elsewhere than the simulator renders it")
 
         # one simulator per CAN interface (same idea as can_node's lock)
         self._lock_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -99,6 +104,9 @@ class SimNode(Node):
         self.ak45 = Ak45Emulator(self.table, self._new_offsets(), hold_timeout_s=hold)
         self.stm = StmEmulator(self.table)
         self.camera = SimCamera(self.world, *world_pose(frames[OPTICAL_FRAME]))
+        pos, R = self.camera.base_pose()      # /sim/status: base_link <- camera_color_optical_frame as rendered
+        self._camera_status = [KeyValue(key="camera_xyz", value=" ".join(repr(float(v)) for v in pos)),
+                               KeyValue(key="camera_rot", value=" ".join(repr(float(v)) for v in R.flatten()))]
         try:
             self.bus = can.Bus(interface="socketcan", channel=self.iface, can_filters=RX_FILTERS)
         except (OSError, can.CanError) as e:
@@ -297,7 +305,7 @@ class SimNode(Node):
             for i, off in self.ak45.offsets_deg.items():
                 kv.append(KeyValue(key=f"ak45_{i}_powered", value=str(self.ak45.powered(i)).lower()))
                 kv.append(KeyValue(key=f"ak45_{i}_offset_deg", value=f"{off:.4f}"))
-        s.values = kv
+        s.values = kv + self._camera_status
         if self.rtf < 0.9:
             s.level, s.message = DiagnosticStatus.WARN, f"slower than real time ({self.rtf:.2f}x)"
         else:

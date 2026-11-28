@@ -260,7 +260,7 @@ docker compose -f docker/compose.yaml up web
 - 순서: 리셋(시뮬만, 무작위 칸) → 5 s 기다림 → Init(✓가 뜰 때까지) → 출처 카메라 / 실제값(시뮬만) / 수동(dx, dy, yaw) → 잡기. 취소는 진행 중에만. 응답은 버튼 아래 한 줄로 4 s.
 - STOP(`/can/estop`)은 언제나 누를 수 있다. 연결이 끊기면 위에 "연결 끊김", STOP 테두리가 깜빡인다(웹 STOP 불가). 비상정지의 최종 수단은 실물 스위치다.
 - 잡기를 보낸 브라우저가 끊기고 2 s 안에 다시 붙지 않으면 서버가 잡기를 취소한다(팔은 그 자리). 덮개를 닫은 노트북은 끊김을 알아채는 데 약 2.3 s가 더 걸린다(시험: 4.3 s 뒤 취소).
-- 도메인을 나눴으면 `docker compose -f docker/compose.yaml run --rm -e ROS_DOMAIN_ID=<n> web`. 스택이 xacro 기본값이 아닌 카메라 인자를 쓰면 같은 값을 `JAX_XACRO_ARGS="camera_mount:=holder camera_pitch_deg:=55"`로 준다(3D 모델과 시야).
+- 도메인을 나눴으면 `docker compose -f docker/compose.yaml run --rm -e ROS_DOMAIN_ID=<n> web`. 카메라 장착 자세는 스택과 같은 env `JAX_XACRO_ARGS`(예: `"camera_mount:=holder camera_pitch_deg:=55"`)를 compose를 부르는 셸에 export한다: robot_state_publisher·sim_node·web_node가 모두 그것을 읽는다(§11).
 - 끄기: Ctrl-C 또는 `docker compose -f docker/compose.yaml stop web`. 웹이 꺼져도 스택은 그대로 돈다.
 
 ## 8. 시뮬 시연 (헤드리스, 컨테이너 하나)
@@ -425,9 +425,45 @@ ip -details -statistics link show can0                # state ERROR-ACTIVE, bitr
 - 확인: `docker compose -f docker/compose.yaml run --rm dev candump can0` → 모터 전원이 켜져 있으면 `can0  00002901   [8]  ...` 같은 AK45 피드백과 `can0  006   [6]  ...` 압력 프레임.
 - can_node는 can0가 없거나 내려가 있으면 시작하지 않는다(종료 코드 1).
 
+**카메라(RealSense D415, USB):**
+- D415를 호스트의 **USB 3** 포트에 꽂는다(USB 2로 잡히면 컬러+뎁스 848×480×30이 안 나올 수 있다). `lsusb | grep 8086:0ad3`(D415), `ls /dev/video*`(커널 uvcvideo가 만든 노드 여럿).
+- 이미지(`docker/Dockerfile`)에 `ros-jazzy-realsense2-camera` 4.59와 `ros-jazzy-librealsense2` 2.59가 있다. 이 librealsense2는 **커널 V4L2 백엔드**로 빌드돼 있다(RSUSB 아님) → 컨테이너에 `/dev/video*`(주번호 81)와 `/dev/bus/usb`(189)가 둘 다 있어야 한다.
+- 컨테이너는 compose **`robot` 서비스**: dev와 같은 설정(`extends: dev`) + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`, `c 189:* rmw`. 바인드라서 나중에 꽂거나 리셋으로 다시 잡힌 카메라의 노드도 보이고, cgroup 규칙은 그 두 종류만 연다(`privileged` 아님). profile `robot`이라 `docker compose up`이나 시뮬 작업(dev·sim)에는 장치가 가지 않는다.
+- **udev 규칙**: 컨테이너는 root로 돌아서 필요 없다. 호스트에서 root가 아닌 사용자로 librealsense 도구를 쓸 때만 librealsense의 `99-realsense-libusb.rules`를 `/etc/udev/rules.d/`에 넣고 `sudo udevadm control --reload-rules && sudo udevadm trigger`.
+- 컨테이너 안에서 장치 확인: `docker compose -f docker/compose.yaml run --rm robot rs-enumerate-devices -s` → `Intel RealSense D415`, 일련번호, 펌웨어, `USB Type 3.x` 한 줄(librealsense2 도구, 이미지에 있음).
+- 꽂았는데도 드라이버가 `No RealSense devices were found!`를 계속 내면: USB 3 포트·케이블, `ls /dev/video*`(호스트), 그래도 안 되면 compose `robot`에 `privileged: true`를 임시로 넣어 본다(그러면 원인은 장치 권한이다).
+
 **스택:**
 ```bash
-docker compose -f docker/compose.yaml run --rm dev bash -c \
+docker compose -f docker/compose.yaml run --rm robot bash -c \
   "source /build/install/setup.bash && ros2 launch jax_bringup robot.launch.py rviz:=true"
 ```
-`robot.launch.py`는 `sim.launch.py`와 같은 노드를 `can_interface:=can0`로 띄운다. **RealSense 드라이버는 아직 런치에 없고, 이미지에 `ros-jazzy-realsense2-camera`도 없으며, compose dev 서비스는 USB 장치를 넘기지 않는다.** 그래서 지금 실물에서 `/vision/cube`는 나오지 않는다 → 로드맵 A7.
+`robot.launch.py`는 `sim.launch.py`와 같은 노드 + **RealSense 드라이버**(`realsense2_camera_node`)를 띄운다. 인자:
+
+| 인자 | 기본 | 뜻 |
+|---|---|---|
+| `camera` | `true` | `false`면 드라이버 없이(잡기는 `cube_source: manual`) |
+| `color_profile` | `848,480,30` | 컬러 너비,높이,fps. `1280,720,30`이면 마커가 약 1.5배(vision_node는 `camera_info`의 K를 쓴다). 뎁스는 848×480×30 고정, 정렬 뎁스는 컬러 크기를 따른다 |
+| `can_interface` | `can0` | `vcan0`이면 로봇 없이 시험 삼아 |
+| `xacro_args` | env `JAX_XACRO_ARGS` | 카메라 장착 자세(아래). 보통은 env로 준다 |
+| `rviz` | `false` | RViz2 |
+
+- 드라이버 설정: 토픽 `/camera/camera/color/{image_raw,camera_info}`, `/camera/camera/aligned_depth_to_color/{image_raw,camera_info}`(namespace·이름 `camera`, 시뮬과 같음), `align_depth.enable: true`, `publish_tf: false`(프레임은 URDF의 `sensor_d415 name="camera"`를 robot_state_publisher가 낸다; 드라이버의 frame id도 `camera_color_optical_frame`), SHM DDS 프로필(`JAX_SHM_PROFILES_FILE`, vision_node와 같이; ARCHITECTURE §7.1).
+- **카메라가 없을 때**: 드라이버는 장치를 기다리며 `No RealSense devices were found!`를 내고, 나머지 스택은 그대로 돈다(꽂으면 그때 잡는다).
+- 확인(카메라 있음): `ros2 topic hz /camera/camera/color/image_raw` ≈ 30 Hz, `ros2 topic echo --once /camera/camera/color/camera_info sensor_msgs/msg/CameraInfo` → `frame_id: camera_color_optical_frame`, `k`가 장치의 값(848×480이면 fx ≈ 600–620), `ros2 topic echo --once /camera/camera/aligned_depth_to_color/image_raw sensor_msgs/msg/Image --field header`.
+
+**카메라 장착 자세: `JAX_XACRO_ARGS` 하나** (`jax_common.xacro_args`):
+```bash
+# 실물 홀더, 잰 각도(광축이 수평 아래로 55°)
+export JAX_XACRO_ARGS="camera_mount:=holder camera_pitch_deg:=55"
+# 또는 임의 자리: D415 원점(케이스 아래 나사면, x 앞·y 왼쪽·z 위)을 camera_parent 링크 안에
+# export JAX_XACRO_ARGS="camera_mount:=custom camera_parent:=base_link camera_xyz:=-0.237 -0.036 1.332 camera_rpy:=0 0.96 -1.571"
+docker compose -f docker/compose.yaml run --rm robot bash -c \
+  "source /build/install/setup.bash && ros2 launch jax_bringup robot.launch.py"
+docker compose -f docker/compose.yaml up web       # 다른 창, 같은 env: 3D 화면도 같은 자리
+```
+- 이 env를 읽는 곳: `description.launch.py`(robot_state_publisher → TF → vision_node·RViz), sim_node(그리는 카메라와 홀더), web_node(`/robot.urdf`). compose가 dev·robot·sim·web 서비스에 넘기므로 **compose를 부르는 셸에 export**하면 모두 같은 자리를 쓴다. 비우면 모델 기본값(임시 머리 자리).
+- 형식이 틀리거나(`camera_mount=holder`) 모델에 없는 인자 이름이면 거부한다: 런치가 멈추고, sim_node는 종료, web_node는 `/robot.urdf`가 500. 조용히 기본값으로 가지 않는다.
+- 장착 인자는 **프레임만 옮긴다**. 실물의 내부 파라미터(fx, fy, cx, cy)는 드라이버 `camera_info`(장치에 저장된 보정값)이고 vision_node가 그것을 쓴다.
+- 런치 인자 `xacro_args:=...`는 한 번 보기용이다: 그때 sim_node·web_node는 env를 따른다. sim_node 파라미터(`camera_pitch_deg` 등)도 env 위에 덮어쓰며, env와 다르면 경고한다.
+- 확인: `ros2 run tf2_ros tf2_echo base_link camera_color_optical_frame`, 시뮬은 `/sim/status`의 `camera_xyz`·`camera_rot`(그리는 카메라, base_link 기준).

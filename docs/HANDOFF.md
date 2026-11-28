@@ -106,7 +106,7 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
 ```bash
 ros2 service call /can/estop std_srvs/srv/Trigger     # 새 명령 차단 + 마지막 자세 유지 (풀기: /init)
 ```
-명령은 dev 컨테이너에서(`docker compose -f docker/compose.yaml run --rm dev bash`, `source /build/install/setup.bash`). 스택은 SETUP §11의 `robot.launch.py`.
+명령은 dev 컨테이너에서(`docker compose -f docker/compose.yaml run --rm dev bash`, `source /build/install/setup.bash`). 스택은 SETUP §11의 `robot.launch.py`(compose `robot` 서비스 = dev + 카메라 장치).
 관찰용 창: `ros2 topic echo /can/status diagnostic_msgs/msg/DiagnosticArray`, `ros2 topic echo /ak45/state sensor_msgs/msg/JointState`, RViz(`rviz:=true`: 로봇 모델이 실물을 따라 움직이는지).
 `ros2 topic echo`에는 **메시지 형식을 꼭 붙인다**: 갓 띄운 CLI가 발견을 끝내기 전이면 형식 없이는 `Could not determine the type for the passed topic`으로 끝난다(2026-11-28 확인).
 
@@ -160,22 +160,23 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 - 펌웨어: 압력 주기는 펌웨어 10 Hz(모델 60 Hz; `FSR_PERIOD_MS` ≤ 20 권장), 브랜치 `feature/fsr-pressure-sensors`를 보드에 올렸는지 확인.
 - **합격**: 패드마다 누르면 맞는 손가락의 `/finger/pressure` 값만 오름, 0.3 N 근처에서 데이터시트와 보정 차이를 기록, θ와 μ 기록.
 
-### A7. RealSense D415를 `robot.launch.py`에
-지금은 드라이버가 런치에도 이미지에도 없다. 코드 변경(시험: `jax_bringup` + 전체 한 번):
-1. `docker/Dockerfile`에 `ros-jazzy-realsense2-camera`(librealsense2 포함). compose dev에 USB 장치 넘기기: `devices: [/dev/bus/usb:/dev/bus/usb]`, `device_cgroup_rules: ['c 189:* rmw']`(ARCHITECTURE §7).
-2. `robot.launch.py`에 `realsense2_camera`의 `rs_launch.py`를 넣는다:
-   - 토픽이 시뮬과 같아야 한다: `/camera/camera/color/image_raw`, `/camera/camera/aligned_depth_to_color/image_raw`, `/camera/camera/color/camera_info`(카메라 namespace·이름 `camera`).
-   - **`align_depth.enable: true`**(없으면 `/vision/cube`가 없다).
-   - **SHM 프로필**: vision.launch.py처럼 `additional_env={"FASTRTPS_DEFAULT_PROFILES_FILE": $JAX_SHM_PROFILES_FILE}`.
-   - TF는 URDF(robot_state_publisher)가 낸다 → 드라이버 `publish_tf: false`, 프레임 이름(`camera_color_optical_frame`)이 같은지 확인.
-   - 컬러 **1280×720** 고려: 848×480에서 마커가 33–41 px(D415 fx ≈ 617)다. 1280×720이면 fx ≈ 931, 약 1.5배. 뎁스는 848×480으로 둔다(D415 Min-Z: 848 px ≈ 30 cm, 1280×720 ≈ 45 cm; 큐브까지 0.59–0.68 m라 어느 쪽도 괜찮다). 1280×720 rgb8은 2.8 MB로 SHM `maxMessageSize` 4 MB 안.
-   - D415는 **롤링 셔터**(컬러·뎁스 이미저)다. 팔이 빨리 움직일 때 영상이 휠 수 있으니 잡는 동안 마커가 흔들리면 노출을 짧게 한다. 정렬 뎁스는 좌우 약 31 px, 위아래 약 16 px 가장자리에 값이 없다(뎁스 화각 65°×40° < 컬러 69°×42°).
-   - 파라미터 이름은 드라이버 버전마다 다르다: `ros2 launch realsense2_camera rs_launch.py --show-args`로 확인.
-- **합격**: `ros2 topic hz /camera/camera/color/image_raw` ≈ 30 Hz, 큐브를 기준 자리에 놓으면 `/vision/cube` `valid: true`가 ≈ 30 Hz.
+### A7. RealSense D415를 `robot.launch.py`에 — **코드는 됨(2026-11-28), 실물 확인만 남음**
+된 것(브랜치 `bitbyte08/robot-launch`; SETUP §11):
+- 이미지에 `ros-jazzy-realsense2-camera` 4.59 + `ros-jazzy-librealsense2` 2.59(V4L2 백엔드). compose **`robot` 서비스** = dev + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`(video4linux), `c 189:* rmw`(USB). 시뮬 작업의 dev·sim은 그대로(장치 없음).
+- `robot.launch.py`가 `realsense2_camera_node`를 직접 띄운다(namespace·이름 `camera` → `/camera/camera/...`, 시뮬과 같은 토픽): `align_depth.enable: true`, `publish_tf: false`(프레임은 URDF, frame id `camera_color_optical_frame`), 컬러·뎁스 848×480×30, `color_profile:=1280,720,30`으로 컬러만 키움, SHM 프로필(`JAX_SHM_PROFILES_FILE`, vision_node처럼), `camera:=false`면 드라이버 없이, `can_interface`(기본 can0).
+- 카메라가 없으면 드라이버는 `No RealSense devices were found!`를 내며 기다리고 나머지 스택은 돈다(vcan0에서 확인, 2026-11-28).
+- 참고: 1280×720이면 fx ≈ 931로 마커가 약 1.5배(848×480에서 33–41 px). 1280×720 rgb8은 2.8 MB로 SHM `maxMessageSize` 4 MB 안. D415는 **롤링 셔터**라 팔이 빨리 움직일 때 영상이 휠 수 있다(마커가 흔들리면 노출을 짧게). 정렬 뎁스는 좌우 약 31 px, 위아래 약 16 px 가장자리에 값이 없다.
+
+**실물에서 볼 것**(카메라 꽂고 `docker compose -f docker/compose.yaml run --rm robot ...`):
+1. 드라이버가 장치를 찾았는지(예상 문구: `Device with name Intel RealSense D415 was found`, `Device USB type: 3.x`, `RealSense Node Is Up!`; 이 문구는 카메라 없이 확인할 수 없었다). USB 2로 잡히면 다른 포트·케이블. 못 찾으면 SETUP §11의 순서(포트·`/dev/video*`·`privileged: true` 시험).
+2. `ros2 topic hz /camera/camera/color/image_raw` ≈ 30 Hz, aligned depth도 ≈ 30 Hz.
+3. `camera_info`의 `header.frame_id`가 `camera_color_optical_frame`이고 정렬 뎁스 영상의 `frame_id`도 같은지(vision_node는 컬러 영상의 frame id로 TF를 찾는다). `d`(왜곡)가 0이 아니면 vision_node가 경고한다(무시하고 K만 씀).
+4. `color_profile:=1280,720,30`도 30 Hz로 나오는지.
+- **합격**: `/camera/camera/color/image_raw` ≈ 30 Hz, 큐브를 기준 자리에 놓으면 `/vision/cube` `valid: true`가 ≈ 30 Hz.
 
 ### A8. 카메라 장착 자세와 외부 보정 확인(#3, #4)
 - 실물 카메라가 **어디에 붙는지**에 맞춰 URDF 인자를 준다. 모델 기본값(임시 자리: 팔 어깨 하우징 위, 광축 55°)은 실물에 없는 자리다(실제 목은 몸통 가운데 꼭대기). 실물 홀더면 `camera_mount:=holder camera_pitch_deg:=<잰 각도>`(D415는 45°에서 20/164칸뿐 — 화각이 좁아 스탠드 가운데서는 오른쪽 칸이 화면 밖), 임시 자리와 같은 거치대를 만들면 기본값 그대로.
-- **지금 런치는 카메라 xacro 인자를 넘기지 않는다**(`description.launch.py`가 인자 없이 xacro 처리). 기본값이 아니면 먼저 런치 인자를 robot_state_publisher에 넘기도록 고친다(시뮬도 같은 이름의 sim_node 파라미터).
+- ~~지금 런치는 카메라 xacro 인자를 넘기지 않는다~~ → **됨(2026-11-28)**: 장착 자세는 env **`JAX_XACRO_ARGS`** 하나다(예: `export JAX_XACRO_ARGS="camera_mount:=holder camera_pitch_deg:=55"` 뒤에 compose). `description.launch.py`(런치 인자 `xacro_args`, 기본값 이 env; `robot.launch.py`·`sim.launch.py`도 같은 인자), sim_node, web_node가 모두 이것을 읽고, compose가 dev·robot·sim·web에 넘긴다. 세 곳이 같은 광학 프레임 자세를 내는지 `jax_bringup/test/test_camera_mount.py`가 확인한다(1e-6). 장착 인자는 프레임만 옮기고 내부 파라미터는 드라이버 `camera_info`다. SETUP §11.
 - 그 자세로 `camera_coverage.py one --mount holder --pitch <각도>`(SETUP §10.2)로 보이는 칸을 다시 본다.
 - 확인: 큐브를 줄자로 잰 자리 5곳(기준 (−0.285, 0.26)과 네 모서리)에 놓고 `/vision/cube`와 비교. 설치 각도 1° 오차가 50 cm에서 약 9 mm다.
 - **합격**: 위치 오차 ≤ 5 mm, yaw ≤ 3°(학습 허용치). 넘으면 장착 각도를 다시 재거나 C2(손 마커 보정)를 당긴다.
@@ -220,7 +221,7 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 손에 ArUco 마커를 붙이고 팔을 여러 자세로 움직인다(순운동학으로 마커의 `base_link` 자세를 앎) → 카메라로 검출 → 최소제곱으로 `base_link ← 카메라`를 푼다. IMU와 달리 **yaw와 위치까지** 푼다. TODO #4의 보정 도구가 이것이다.
 
 ### C3. 머리 URDF
-머리 링크가 생기면 xacro 인자 `camera_mount:=custom`, `camera_parent:=<머리 링크>`, `camera_xyz`, `camera_rpy`(D415 원점 = 케이스 아래 나사면, x 앞·y 왼쪽·z 위)를 머리 장착값으로 바꾼다. robot_state_publisher와 sim_node에 같은 값을 준다(A8의 런치 인자 전달 필요).
+머리 링크가 생기면 xacro 인자 `camera_mount:=custom`, `camera_parent:=<머리 링크>`, `camera_xyz`, `camera_rpy`(D415 원점 = 케이스 아래 나사면, x 앞·y 왼쪽·z 위)를 머리 장착값으로 바꾼다. 값은 env `JAX_XACRO_ARGS`에 넣는다(robot_state_publisher·sim_node·web_node가 같이 따른다, A8).
 ```bash
 docker compose -f docker/compose.yaml run --rm -v /tmp/jax_coverage:/out test bash -c \
   "source /build/install/setup.bash && python3 scripts/camera_coverage.py one --mount custom \

@@ -43,6 +43,7 @@ from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker
 
 from jax_common.joints import JointTable, default_table_path
+from jax_common.xacro_args import ENV as XACRO_ENV
 from jax_interfaces.action import Grasp
 from jax_interfaces.msg import CubeState, Pressure
 from jax_interfaces.srv import Init, SimReset
@@ -144,8 +145,7 @@ class WebNode(Node):
         super().__init__("web_node")
         self.port = int(self.declare_parameter("port", 8080).value)
         self.host = str(self.declare_parameter("host", "0.0.0.0").value)
-        self.xacro_args = parse_xacro_args(self.declare_parameter(
-            "xacro_args", os.environ.get("JAX_XACRO_ARGS", "")).value)
+        xacro_text = str(self.declare_parameter("xacro_args", os.environ.get(XACRO_ENV, "")).value)
         table = JointTable.load(default_table_path())
         self.lock = threading.Lock()          # StateModel and the latest frame: ROS thread writes, loop reads
         self.state = StateModel([table.by_motor("ak45", i).joint for i in (1, 2, 3, 4)])
@@ -154,11 +154,13 @@ class WebNode(Node):
         self.frame_enc_t = 0.0
         self.video_clients = 0
         self.placeholder = encode_jpeg(np.full((VIDEO_H, VIDEO_W, 3), 64, np.uint8))
-        try:
+        self.xacro_args = None
+        try:                                  # camera mount: env JAX_XACRO_ARGS, as robot_state_publisher / sim_node
+            self.xacro_args = parse_xacro_args(xacro_text)
             self.urdf = build_urdf(self.xacro_args)
         except Exception as e:                # bad xacro arguments: the rest still works, /robot.urdf answers 500
             self.urdf = None
-            self.get_logger().error(f"robot model (xacro args {self.xacro_args}): {e}")
+            self.get_logger().error(f"robot model (xacro args {xacro_text!r}): {e}")
 
         sub = self.create_subscription
         sub(DiagnosticArray, "/can/status", self._on_can_status, 10)

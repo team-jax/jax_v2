@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 from ament_index_python.packages import get_package_share_directory
 
-from jax_sim.camera import CX, CY, FX, HEIGHT, WIDTH, SimCamera, depth_fov_mask, optical_pose_world
+from jax_sim.camera import (CX, CY, FX, HEIGHT, OPTICAL_FRAME, WIDTH, SimCamera, depth_fov_mask, model_frames,
+                            mount_args, optical_pose_world)
 from jax_sim.world import World
 
 SHARE = get_package_share_directory("jax_description")
@@ -32,6 +33,28 @@ def setup():
 def test_pose_from_description(setup):
     _, _, _, R = setup
     assert math.degrees(math.acos(float(np.clip(R[:, 2] @ AXIS, -1, 1)))) < 0.5
+
+
+def test_base_pose_reads_back_the_model_frame(setup):
+    """SimCamera.base_pose (published on /sim/status) = base_link <- camera_color_optical_frame of the model."""
+    _, cam, _, _ = setup
+    T = model_frames(XACRO, frames=(OPTICAL_FRAME,))[OPTICAL_FRAME]
+    pos, R = cam.base_pose()
+    assert np.allclose(pos, T[:3, 3], atol=1e-9) and np.allclose(R, T[:3, :3], atol=1e-9)
+
+
+def test_mount_args_env_then_parameters():
+    """JAX_XACRO_ARGS is the base (the stack's setting); a set sim_node parameter goes on top and is reported when it
+    differs from the env; malformed env text is refused."""
+    env = {"JAX_XACRO_ARGS": "camera_mount:=holder camera_pitch_deg:=55"}
+    unset = {"camera_mount": "", "camera_pitch_deg": "", "camera_xyz": None}
+    assert mount_args(unset, env) == ({"camera_mount": "holder", "camera_pitch_deg": "55"}, [])
+    assert mount_args(unset, {}) == ({}, [])
+    assert mount_args({"camera_pitch_deg": 60, "camera_mount": "holder"}, env) == (
+        {"camera_mount": "holder", "camera_pitch_deg": "60"}, ["camera_pitch_deg"])
+    assert mount_args({"camera_xyz": [0.1, -0.2, 1.3]}, {})[0] == {"camera_xyz": "0.1 -0.2 1.3"}
+    with pytest.raises(ValueError):
+        mount_args({}, {"JAX_XACRO_ARGS": "camera_mount=holder"})
 
 
 def test_d415_view_and_depth_fov():

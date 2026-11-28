@@ -4,20 +4,14 @@ build_urdf runs xacro on jax_description's model with the stack's arguments and 
 /meshes/<pkg>/<path> route; mesh_path resolves such a request inside that package's share directory only.
 """
 import os
-import re
 import xml.etree.ElementTree as ET
 
 import xacro
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 
+from jax_common.xacro_args import parse as parse_xacro_args  # noqa: F401  (the stack's one parser, JAX_XACRO_ARGS)
+
 MESH_EXTS = (".dae", ".stl", ".obj", ".png", ".jpg")
-_ARG = re.compile(r"(\w+):=(.*?)(?=\s+\w+:=|\s*$)", re.S)
-
-
-def parse_xacro_args(text):
-    """"k:=v k2:=v2" -> {k: v, k2: v2}. A value runs to the next `name:=`, so it may hold spaces
-    ("camera_xyz:=0.1 -0.2 1.3"); surrounding quotes are dropped."""
-    return {k: v.strip().strip("'\"") for k, v in _ARG.findall(text or "")}
 
 
 def _web_uri(uri):
