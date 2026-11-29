@@ -1,6 +1,7 @@
 # init_service (docs/ARCHITECTURE.md §5.4): checks, presets, arm, hold, servo start pose.
 bool skip_table_check      # true: do not measure the table height with the camera
 bool skip_servos           # true: arm and hold the arm, send no servo command (servo calibration; a grasp needs them all)
+float64 table_d_m          # expected shoulder pitch axis -> table top (m); 0: 0.4725. Checked +-1 cm unless skip_table_check
 ---
 bool success
 string message

@@ -60,11 +60,11 @@ class DeviceCore:
         self._by_id = {j.id: j for j in self.joints}
 
     def to_motor(self, names: Sequence[str], positions_rad: Sequence[float]):
+        names, positions_rad = list(names), list(positions_rad)
+        if not names:                        # init_service's connection probe, also before the first preset
+            raise CommandError("empty command")
         if self._preset is None:
             raise CommandError("no preset yet (init_service must call set_preset)")
-        names, positions_rad = list(names), list(positions_rad)
-        if not names:
-            raise CommandError("empty command")
         if len(names) != len(positions_rad):
             raise CommandError("name/position length mismatch")
         if len(set(names)) != len(names):

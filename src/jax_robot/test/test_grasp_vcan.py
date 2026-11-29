@@ -105,11 +105,12 @@ def stop(p):
 
 
 @pytest.fixture
-def stack(ros):
+def stack(ros, request):
     for v in ros.msgs.values():
         v.clear()
     procs = {"sim": subprocess.Popen([exe("jax_sim", "sim_node"), "--ros-args", "-p", "seed:=1",
-                                      "-p", f"can_interface:={IFACE}"])}
+                                      "-p", f"can_interface:={IFACE}",
+                                      "-p", f"table_d_m:={getattr(request, 'param', 0.4725)}"])}
     assert ros.wait(lambda: len(ros.msgs["status"]) > 0, 20.0)
     procs["can"] = subprocess.Popen([exe("jax_can", "can_node"), "--ros-args", "-p", f"can_interface:={IFACE}"])
     for n in ("ak45_node", "finger_node", "servo_node"):
@@ -139,10 +140,11 @@ def init(ros):
 class Run:
     """One goal: accepted flag, feedback list, result (None until it arrives)."""
 
-    def __init__(self, ros, source, dx=0.0, dy=0.0, yaw=0.0):
+    def __init__(self, ros, source, dx=0.0, dy=0.0, yaw=0.0, table_d_m=0.0):
         self.ros, self.fb, self.result, self.status, self.t_result = ros, [], None, None, None
         self.fb_t = []                           # monotonic arrival of each feedback
-        g = Grasp.Goal(cube_source=source, dx_m=float(dx), dy_m=float(dy), yaw_deg=float(yaw))
+        g = Grasp.Goal(cube_source=source, dx_m=float(dx), dy_m=float(dy), yaw_deg=float(yaw),
+                       table_d_m=float(table_d_m))
         f = ros.action.send_goal_async(g, feedback_callback=self._on_feedback)
         assert ros.wait(f.done, 10.0), "goal response"
         self.handle = f.result()
@@ -227,6 +229,92 @@ def test_second_goal_without_reinit_aborts(stack, ros):
     res2, fb2 = grasp(ros, "sim_truth")
     assert not res2.success and res2.stage == "aborted" and "hanging pose" in res2.message, res2.message
     assert fb2 == []
+
+
+# ------------------------------------------------------------------ 내리기, 힘 풀기 (spec 2026-11-29 stop-recovery)
+def hanging(ros, tol_deg=3.0):
+    return all(abs(v) < tol_deg for v in ros.truth().values())
+
+
+def test_lower_after_a_grasp_puts_the_cube_down_and_the_arm_hangs(stack, ros):
+    init(ros)
+    assert grasp(ros, "sim_truth")[0].stage == "done"
+    assert ros.cube_z() - CUBE_Z >= 0.10
+    res, fb = grasp(ros, "lower")
+    assert res.success and res.stage == "done", res.message
+    assert stages(fb) == ["lower"]
+    time.sleep(1.0)
+    assert hanging(ros), {k: round(v, 1) for k, v in ros.truth().items() if abs(v) >= 3}
+    assert abs(ros.cube_z() - CUBE_Z) < 0.01                      # on the table again
+    res, _ = grasp(ros, "lower")                                  # the way back is used up
+    assert not res.success and "nothing to lower" in res.message
+    assert grasp(ros, "sim_truth")[0].stage == "done"             # and the next grasp needs no Init
+
+
+def test_stop_then_lower_and_stop_again_then_lower(stack, ros):
+    init(ros)
+    run = Run(ros, "sim_truth")
+    run.wait_stage("grasp", min_t=10.0)
+    assert ros.call(Trigger, "/can/estop", Trigger.Request()).success
+    assert run.wait_result(5.0).stage == "aborted"
+    time.sleep(0.6)                                               # /can/status (2 Hz) says estop
+    low = Run(ros, "lower")                                       # clears the STOP
+    low.wait_stage("lower", min_t=2.0)
+    assert ros.call(Trigger, "/can/estop", Trigger.Request()).success
+    res = low.wait_result(5.0)
+    assert res.stage == "aborted" and not hanging(ros, 10.0)
+    time.sleep(0.6)
+    res, _ = grasp(ros, "lower")                                  # goes on from there
+    assert res.success, res.message
+    time.sleep(1.0)
+    assert hanging(ros), {k: round(v, 1) for k, v in ros.truth().items() if abs(v) >= 3}
+
+
+def test_release_lets_the_arm_fall_and_init_keeps_the_zero(stack, ros):
+    r0 = init(ros)
+    run = Run(ros, "sim_truth")
+    run.wait_stage("raise", min_t=2.5)                            # still in front of the table: nothing to fall on
+    run.handle.cancel_goal_async()
+    assert run.wait_result().stage == "canceled"
+    assert abs(ros.truth()[AK[0]]) > 12.0, ros.truth()
+    assert ros.call(Trigger, "/can/release", Trigger.Request()).success
+    assert ros.wait(lambda: all(abs(ros.truth()[j]) < 10.0 for j in AK), 8.0), ros.truth()      # limp
+    time.sleep(0.6)
+    res, _ = grasp(ros, "lower")
+    assert not res.success and "nothing to lower" in res.message, res.message
+    time.sleep(1.0)
+    r = init(ros)                                                 # the motors kept their power: so does the zero
+    assert "measured motors none" in r.message and list(r.ak45_preset_deg) == list(r0.ak45_preset_deg), r.message
+
+
+def test_lower_without_a_run_is_refused(stack, ros):
+    init(ros)
+    res, fb = grasp(ros, "lower")
+    assert not res.success and res.stage == "aborted" and fb == [] and "nothing to lower" in res.message
+
+
+# ------------------------------------------------------------------ another table height (jax_policy.table_shift)
+@pytest.mark.parametrize("stack", [0.4425], indirect=True)
+def test_grasp_and_lower_on_a_table_3_cm_higher(stack, ros):
+    init(ros)
+    z = CUBE_Z + 0.03
+    assert abs(ros.cube_z() - z) < 0.003
+    run = Run(ros, "sim_truth", table_d_m=0.4425)
+    res = run.wait_result()
+    assert res.success, res.message
+    assert ros.cube_z() - z >= 0.06                               # the L pose is the chain's own: 15 - 3 cm over this table
+    low, _ = grasp(ros, "lower")
+    assert low.success, low.message
+    time.sleep(1.0)
+    assert hanging(ros) and abs(ros.cube_z() - z) < 0.01
+
+
+def test_table_height_out_of_range_is_refused_before_moving(stack, ros):
+    init(ros)
+    for d in (0.42, 0.52):
+        res = Run(ros, "sim_truth", table_d_m=d).wait_result()
+        assert not res.success and "table height" in res.message, res.message
+    assert max_motion_deg(ros, 0.5, AK) < 0.5
 
 
 # ------------------------------------------------------------------ refused before moving

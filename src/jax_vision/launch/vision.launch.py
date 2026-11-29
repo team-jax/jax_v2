@@ -8,7 +8,7 @@ import os
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -19,7 +19,8 @@ def generate_launch_description():
     shm = os.environ.get("JAX_SHM_PROFILES_FILE")
     env = {"FASTRTPS_DEFAULT_PROFILES_FILE": shm} if shm else {}
     return LaunchDescription([
-        DeclareLaunchArgument("marker_id", default_value=str(MarkerSpec.marker_id)),
+        DeclareLaunchArgument("marker_id", default_value=EnvironmentVariable("JAX_MARKER_ID",
+                                                                             default_value=str(MarkerSpec.marker_id))),
         DeclareLaunchArgument("marker_dictionary", default_value=MarkerSpec.dictionary),
         Node(package="jax_vision", executable="vision_node", output="screen", additional_env=env,
              parameters=[{"marker_id": ParameterValue(LaunchConfiguration("marker_id"), value_type=int),

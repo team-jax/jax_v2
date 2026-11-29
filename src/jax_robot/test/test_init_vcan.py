@@ -189,6 +189,16 @@ def test_reinit_keeps_presets_without_reboot(stack, ros):
     assert abs(ros.truth_deg(ELBOW) - 20.0) < 0.5, ros.truth_deg(ELBOW)
 
 
+def test_reinit_with_the_arm_up_leaves_the_servos(stack, ros):
+    """Init also clears a STOP; with the arm up over the table the hand must not jump to its start pose."""
+    assert init(ros).success
+    send_elbow(ros, 20.0)
+    assert ros.wait(lambda: abs(ros.truth_deg(ELBOW) - 20.0) < 0.5, 3.0)
+    wait_still(ros)
+    r = init(ros)
+    assert r.success and "the arm is up" in r.message, r.message
+
+
 def test_reinit_after_reset_measures(stack, ros):
     assert init(ros).success
     assert ros.call(SimReset, "/sim/reset", SimReset.Request(random_cube=True, seed=-1)).success

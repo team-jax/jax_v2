@@ -88,7 +88,8 @@ class DeviceNode(Node):
         try:
             ids, motor = self.core.to_motor(msg.name, msg.position)
         except CommandError as e:
-            self.get_logger().warn(f"command rejected: {e}", throttle_duration_sec=2.0)
+            if str(e) != "empty command":          # init_service's connection probe
+                self.get_logger().warn(f"command rejected: {e}", throttle_duration_sec=2.0)
             self._result(msg.header, False, [], str(e))
             return
         self.seq += 1

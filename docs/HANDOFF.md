@@ -65,8 +65,9 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
 - 비상정지 `/can/estop`: 새 목표를 모두 막고 마지막 AK45 목표 재송신(유지). Brake 0A(힘 풀기)는 쓰지 않는다. 풀려면 `/init`.
 - init(프리셋 + arm) 전에는 AK45 위치 명령이 나가지 않는다(can_node `DISARMED`).
 - 범위 밖 명령은 자르지 않고 거부: 로봇 각도는 장치 노드, 모터 각도는 can_node(AK45 ±360°, 서보 0–180°).
-- 시간 제한: 명령 결과 0.5 s, 압력 1.2 s(2026-11-28, ARCHITECTURE §9 #18), `/vision/cube` 0.5 s(못 봄), AK45 추종 |측정 − 목표| > 10°가 0.5 s, raise·settle·push에서 큐브 못 봄 120스텝(2 s), 쥐기 10 s 안에 4 cm 0.5 s 들기, 복귀 5 s. 모터 목표 변화 ≤ 1 rad/s.
+- 시간 제한: 명령 결과 0.5 s, 압력 0.5 s부터 기다림·10 s 중단(2026-11-29, ARCHITECTURE §9 #18), `/vision/cube` 0.5 s(못 봄), AK45 추종 |측정 − 목표| > 10°가 0.5 s, raise·settle·push에서 큐브 못 봄 120스텝(2 s), 쥐기 10 s 안에 4 cm 0.5 s 들기, 복귀 5 s. 모터 목표 변화 ≤ 1 rad/s.
 - 시작 조건: armed, estop 아님, 14관절이 0에서 3° 이내(늘어뜨린 자세), 0.5 s 이내 상태·압력·큐브, 큐브가 `reach_mask_v65` 안.
+- **STOP·실패 뒤**(2026-11-29): `내리기`(`cube_source "lower"`: 올라온 길을 거꾸로, 쥔 큐브는 집은 자리에) 또는 `힘 풀기`(`/can/release`, 팔을 받치고). 스펙 `docs/superpowers/specs/2026-11-29-stop-recovery-design.md`. 실물 첫 잡기(2026-11-29, 판 위, 어깨축~판 47.9 cm): **집어 들었으나** 엄지 압력이 0이라 `no lift`로 끝남(TODO #1·#2).
 
 ## 3. 결정과 이유
 
@@ -132,7 +133,7 @@ ros2 service call /init jax_interfaces/srv/Init "{skip_table_check: true}"
 # AK45 1 (Isaac 0, 어깨 피치) +2°, 그리고 0°로 되돌림
 ros2 topic pub --once /ak45/command sensor_msgs/msg/JointState "{name: [shoulder_pitch_to_shoulder_roll], position: [0.0349]}"
 ros2 topic pub --once /ak45/command sensor_msgs/msg/JointState "{name: [shoulder_pitch_to_shoulder_roll], position: [0.0]}"
-# 서보 9 W_PITCH: v1 표로는 아래팔 롤(Isaac 4, under_arm_to_wrist_pitch). 손목을 굽히면 축이 틀린 것(#8)
+# 서보 8: 아래팔 비틀기(Isaac 4). 서보 9: 손목 꺾기(Isaac 5, 부호 −1). 2026-11-29 실물에 맞춤(#8)
 ros2 topic pub --once /servo/command sensor_msgs/msg/JointState "{name: [under_arm_to_wrist_pitch], position: [0.0873]}"
 ```
 - AK45 2(`shoulder_roll_to_shoulder_yaw`)는 한계가 0–50°라 +만 보낸다. 손가락은 `/finger/command`.

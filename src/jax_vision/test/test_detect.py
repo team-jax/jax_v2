@@ -114,8 +114,8 @@ def test_wrong_marker_size_rejected():               # 40 mm marker read with a 
 
 
 # ---------------------------------------------------------------- final review: workspace / height and tilt gates
-def test_marker_too_low_rejected():                  # a decode 3 cm below a cube top on the table (clutter, false ID 0)
-    g, d = render_scene([((REF[0], REF[1], 0.73), 0.0, 0)], top_doc_z=0.755)
+def test_marker_too_low_rejected():                  # 3 cm below a cube top on the LOWEST table (-4 cm): clutter, false ID 0
+    g, d = render_scene([((REF[0], REF[1], 0.69), 0.0, 0)], top_doc_z=0.715)
     det = detect_cube(g, d, K, T_BASE_OPT)
     assert not det.valid and det.reason.startswith("marker too low"), det.reason
 
@@ -153,7 +153,7 @@ def test_tilted_10_deg_still_valid(axis):
     assert det.valid, (axis, det.reason)
 
 
-@pytest.mark.parametrize("over_mm,valid", [(33, True), (20, False)])   # floor table + 25 mm: halfway to a lying marker
+@pytest.mark.parametrize("over_mm,valid", [(-7, True), (-20, False)])   # lowest table (-40 mm) + 25 mm: halfway to a lying marker
 def test_height_floor_between_table_and_lying_marker(over_mm, valid):
     top = 0.735 + over_mm / 1000                     # document z of the marker centre (table top 0.735)
     g, d = render_scene([((REF[0], REF[1], top - 0.025), 0.0, 0)], top_doc_z=top)

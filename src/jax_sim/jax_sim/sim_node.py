@@ -102,7 +102,8 @@ class SimNode(Node):
             head_parts = head.parts(share, frames)
         except Exception as e:                  # bad mount arguments, moving camera parent
             raise RuntimeError(f"camera mount {cam_args or '(defaults)'}: {e}")
-        self.world = World.build(os.path.join(share, "robot_v3"), self.table, WorldParams(),
+        self.world = World.build(os.path.join(share, "robot_v3"), self.table,
+                                 WorldParams(table_d_m=float(p("table_d_m", 0.4725).value)),
                                  holder_pose=frames["Holder"], head=head_parts)
         self.ak45 = Ak45Emulator(self.table, self._new_offsets(), hold_timeout_s=hold)
         self.stm = StmEmulator(self.table)

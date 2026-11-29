@@ -4,9 +4,10 @@ import math
 import numpy as np
 import pytest
 
-from jax_policy.constants import JOINTS
-from jax_robot.grasp_logic import (GraspError, ManualCube, SimTruthCube, TrackingMonitor, VisionCube, base_to_doc,
-                                   check_start, doc_to_base, fold45, yaw_deg_from_quat_wxyz)
+from jax_policy.constants import DT, JOINTS
+from jax_robot.grasp_logic import (LOWER_AK45_RAD_S, LOWER_SERVO_RAD_S, GraspError, LowerPath, ManualCube, SimTruthCube,
+                                   TrackingMonitor, VisionCube, base_to_doc, check_start, cube_height_problem, doc_to_base,
+                                   fold45, hand_up, lower_arm_problem, lower_start_problem, table_dz, yaw_deg_from_quat_wxyz)
 
 
 def test_frames_round_trip_and_reference():
@@ -355,3 +356,99 @@ def test_servo_missing_id_aborts_at_once():
     assert ResultCheck().check("servo", True, [6, 7, 8], [6, 7, 8, 9], DROP.format(9)) is not None
     assert ResultCheck().check("ak45", False, [], [1, 2, 3, 4], "bad id") is not None
     assert ResultCheck().check("finger", True, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5], "") is None
+
+
+# ------------------------------------------------------------- 내리기 (spec 2026-11-29 stop-recovery)
+def _trail(*last_deg):
+    """60 Hz targets from the hanging pose: the shoulder goes up, then finger joint 7 closes."""
+    up = [np.r_[np.radians(-30.0 * k / 60), np.zeros(13)] for k in range(61)]
+    return up + [np.r_[np.radians(-30.0), np.zeros(6), np.radians(40.0 * k / 30), np.zeros(6)] for k in range(1, 31)]
+
+
+def test_lower_path_goes_back_the_way_it_came_at_the_lower_speed():
+    trail = _trail()
+    p = LowerPath(trail, trail[-1])
+    seen = [trail[-1]]
+    while not p.finished:
+        seen.append(p.step())
+        assert len(seen) < 2000
+    d = np.abs(np.diff(seen, axis=0))
+    assert d[:, :4].max() <= LOWER_AK45_RAD_S * DT + 1e-9 and d[:, 4:].max() <= LOWER_SERVO_RAD_S * DT + 1e-9
+    assert np.allclose(seen[-1], 0.0)
+    for q in seen:                       # every point lies on the way up (shoulder first, then the finger), reversed
+        assert abs(q[7]) < 1e-9 or abs(np.degrees(q[0]) + 30.0) < 1e-6
+    k = next(i for i, q in enumerate(seen) if abs(q[7]) < 1e-9)
+    assert abs(np.degrees(seen[k - 1][0]) + 30.0) < 1e-6         # the finger opens before the shoulder moves
+
+
+def test_lower_path_starts_where_the_arm_is_and_skips_waiting_time():
+    trail = _trail()
+    held = trail + [trail[-1]] * 600                              # 10 s of holding still costs no time
+    now = trail[-1] + np.radians(2.0)
+    p = LowerPath(held, now)
+    assert np.abs(p.step() - now).max() <= LOWER_SERVO_RAD_S * DT + 1e-9
+    n = 1
+    while not p.finished:
+        p.step()
+        n += 1
+    assert n * DT < 3.5
+
+
+def test_lower_path_stopped_half_way_keeps_the_rest():
+    trail = _trail()
+    p = LowerPath(trail, trail[-1])
+    for _ in range(60):
+        q = p.step()
+    again = LowerPath(p.rest(), q)
+    while not again.finished:
+        q2 = again.step()
+        assert -30.0 - 1e-6 <= np.degrees(q2[0]) <= np.degrees(q[0]) + 1e-6 or abs(q2[0]) <= abs(q[0]) + 1e-9
+    assert np.allclose(q2, 0.0)
+
+
+def test_lower_start_problem():
+    trail = _trail()
+    q = {j: float(v) for j, v in zip(JOINTS, trail[-1])}
+    assert lower_start_problem(q, trail) is None
+    assert "nothing to lower" in lower_start_problem(q, [])
+    away = dict(q, **{JOINTS[0]: math.radians(-10.0)})
+    assert JOINTS[0] in lower_start_problem(away, trail)
+    missing = {k: v for k, v in q.items() if k != JOINTS[7]}
+    assert JOINTS[7] in lower_start_problem(missing, trail)
+
+
+@pytest.mark.parametrize("kv,why", [
+    ({"armed": "true", "estop": "true", **{f"ak45_{i}_hold": "None" for i in (1, 2, 3, 4)}}, None),
+    ({"armed": "false", "estop": "false"}, "Init"),
+    ({"armed": "true", "estop": "true", "ak45_1_hold": "None", "ak45_2_hold": "NeedsRearm", "ak45_3_hold": "None",
+      "ak45_4_hold": "None"}, "ak45_2"),
+])
+def test_lower_may_clear_a_stop_only_when_no_motor_rebooted(kv, why):
+    got = lower_arm_problem(kv)
+    assert (got is None) if why is None else (why in got)
+
+
+# ------------------------------------------------------------- table height
+def test_table_height_of_a_goal():
+    assert table_dz(0.0) == 0.0 and table_dz(0.4725) == 0.0
+    assert table_dz(0.4425) == pytest.approx(0.03) and table_dz(0.5125) == pytest.approx(-0.04)
+    for d in (0.42, 0.52, -0.1, float("nan")):
+        with pytest.raises(GraspError, match="table height"):
+            table_dz(d)
+
+
+def test_a_cube_at_another_height_than_entered_is_refused_with_the_height_seen():
+    assert cube_height_problem(0.760, 0.0) is None and cube_height_problem(0.770 + 0.03, 0.03) is None
+    why = cube_height_problem(0.720, 0.0)                         # the table is 4 cm lower than entered
+    assert "51.2 cm" in why and "47.2 cm" in why, why
+
+
+def test_manual_cube_lies_on_the_entered_table(tables_stub=None):
+    assert ManualCube(0.0, 0.0, 0.0, dz=0.03).pos[2] == pytest.approx(0.79)
+
+
+def test_hand_clearance_of_a_goal():
+    assert hand_up(0.0) == 0.0 and hand_up(0.005) == 0.005 and hand_up(0.010) == 0.010
+    for v in (-0.001, 0.011, float("nan")):
+        with pytest.raises(GraspError, match="hand clearance"):
+            hand_up(v)

@@ -14,7 +14,7 @@ namespace jax_can {
 
 using Clock = std::chrono::steady_clock;
 
-enum class Block { None, NotArmed, EStop, NoFeedback, NeedsRearm, MotorError, OverTemp };
+enum class Block { None, NotArmed, Released, EStop, NoFeedback, NeedsRearm, MotorError, OverTemp };
 const char* to_string(Block b);
 
 class Ak45Guard {
@@ -29,6 +29,9 @@ class Ak45Guard {
 
   void arm();    // armed, estop cleared, NeedsRearm cleared. Targets are kept.
   void estop();  // new commands refused; stored targets are kept and resent (hold)
+  // Not armed, e-stop cleared, targets dropped: the resend stops and the motors let go. A motor that was armed and
+  // keeps sending feedback is Released (it kept its power, so its zero is still right); after a gap it is NotArmed.
+  void release();
   bool armed() const;
   bool estopped() const;
 
@@ -47,6 +50,7 @@ class Ak45Guard {
     std::optional<double> target;
     bool needs_rearm = false;
     bool over_temp = false;
+    bool released = false;
   };
   static int index(uint8_t id);
   Block check_hold_locked(int i, Clock::time_point now) const;

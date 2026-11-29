@@ -29,7 +29,8 @@ def _include(pkg, name, *args):
 def generate_launch_description():
     return LaunchDescription([
         *profile_args(),
-        DeclareLaunchArgument("marker_id", default_value=str(MarkerSpec.marker_id),
+        DeclareLaunchArgument("marker_id", default_value=EnvironmentVariable("JAX_MARKER_ID",
+                                                                             default_value=str(MarkerSpec.marker_id)),
                               description="vision_node: ArUco ID of the cube's marker"),
         DeclareLaunchArgument("marker_dictionary", default_value=MarkerSpec.dictionary,
                               description="vision_node: ArUco dictionary of the cube's marker"),

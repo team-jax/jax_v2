@@ -4,11 +4,16 @@
 #   "sim_truth" cube from /sim/truth/cube (simulator only)
 #   "manual"    cube at the model reference position (README 7.1: (-0.285, 0.26) in the document frame)
 #               + (dx_m, dy_m), yaw yaw_deg; no measurement during the grasp
+#   "lower"     no grasp: the arm goes back the way the last run came, to the hanging pose (a held cube is put down where
+#               it was picked up); clears a STOP. Success = stage "done".
 # dx_m, dy_m, yaw_deg are used only by "manual".
 string cube_source
 float64 dx_m
 float64 dy_m
 float64 yaw_deg
+float64 table_d_m            # shoulder pitch axis -> table top (m), 0: 0.4725 (the trained height). The hand is moved by the
+                             # difference (jax_policy.table_shift); outside 0.4225..0.5125 or out of reach: refused
+float64 hand_up_m            # the hand works this much higher over the table (m), 0..0.010: the fingers press it less
 ---
 bool success
 string stage                 # last stage: done | failed | canceled | aborted

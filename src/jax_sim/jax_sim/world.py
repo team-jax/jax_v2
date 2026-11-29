@@ -29,6 +29,7 @@ BASE_POS = (0.0, 0.01, -0.005)
 BASE_QUAT = (0.7071068, 0.0, 0.0, -0.7071068)
 TABLE_CENTER = (-0.625, 0.0, 0.715)
 TABLE_HALF = (0.40, 0.60, 0.02)
+TABLE_D_M = 0.4725               # shoulder axis -> table top that TABLE_CENTER means
 CUBE_HALF = 0.025
 CUBE_MASS = 0.040
 CUBE_Z = 0.735 + CUBE_HALF
@@ -68,6 +69,7 @@ class WorldParams:
     # Without these the hanging arm drifts/swings forever (frictionless pendulum). Not in the spec;
     # chosen so a limp joint still falls under real gravity loads but stops on small ones.
     ak45_damping: float = 0.5           # N*m*s/rad
+    table_d_m: float = TABLE_D_M        # shoulder axis -> table top (docs/SETUP.md: sim_node -p table_d_m:=0.4775)
     ak45_frictionloss: float = 0.15     # N*m
     # Reflected rotor inertia of the geared arm actuators (AK45 36:1, hobby servos). Isaac used 0; here
     # the light forearm-roll / hand-roll / RotationBody links otherwise limit-cycle at their torque limit
@@ -109,6 +111,7 @@ def _yaw_quat(yaw: float) -> np.ndarray:
 class World:
     def __init__(self, model, data, table, names, act_of, pad_geoms, cube_geoms, pad_bodies):
         self.model, self.data = model, data
+        self.cube_z = CUBE_Z                             # a cube lying on the table
         self.joint_names = tuple(names)
         self._table = table
         self._act = act_of                       # joint name -> actuator id
@@ -184,9 +187,10 @@ class World:
         wb.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1],
                     contype=BIT_FLOOR, conaffinity=BIT_ROBOT | BIT_CUBE, rgba=[0.35, 0.35, 0.38, 1])
         wb.add_light(pos=[0.0, 0.0, 3.0], dir=[0.0, 0.0, -1.0], diffuse=[0.8, 0.8, 0.8])
-        wb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=list(TABLE_HALF), pos=list(TABLE_CENTER),
+        wb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=list(TABLE_HALF),
+                    pos=[*TABLE_CENTER[:2], TABLE_CENTER[2] + TABLE_D_M - params.table_d_m],
                     rgba=list(params.table_rgba), contype=0, conaffinity=0)
-        cube = wb.add_body(name="cube", pos=[-0.285, 0.26, CUBE_Z])
+        cube = wb.add_body(name="cube", pos=[-0.285, 0.26, CUBE_Z + TABLE_D_M - params.table_d_m])
         cube.add_freejoint(name="cube_free")
         cube.add_geom(name="cube_box", type=mujoco.mjtGeom.mjGEOM_BOX, size=[CUBE_HALF] * 3,
                       mass=CUBE_MASS, rgba=list(params.cube_rgba), contype=BIT_CUBE, conaffinity=0)
@@ -238,6 +242,7 @@ class World:
                     pad_geoms[gid] = k
         cube_ids = {model.geom(n).id for n in cube_geoms}
         w = World(model, data, table, names, act_of, pad_geoms, cube_ids, pad_bodies)
+        w.cube_z = CUBE_Z + TABLE_D_M - params.table_d_m
         if holder_pose is not None:
             w.set_holder_pose(holder_pose)
         w.reset_robot()
@@ -314,7 +319,7 @@ class World:
 
     # ------------------------------------------------------------------ cube
     def place_cube(self, x: float, y: float, yaw_rad: float) -> None:
-        self.place_cube_pose(np.array([x, y, CUBE_Z]), _yaw_quat(yaw_rad))
+        self.place_cube_pose(np.array([x, y, self.cube_z]), _yaw_quat(yaw_rad))
 
     def place_cube_pose(self, pos, quat_wxyz) -> None:
         q = np.asarray(quat_wxyz, float)

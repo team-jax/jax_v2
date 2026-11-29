@@ -4,7 +4,7 @@ import os
 import numpy as np
 import pytest
 
-from jax_robot.init_logic import Sample, analyze_window, effective_blocks, plan_presets, table_d_from_depth
+from jax_robot.init_logic import Sample, analyze_window, at_hanging, effective_blocks, plan_presets, table_d_from_depth
 
 
 def window(n=50, pos=(10.0, -20.0, 30.0, -40.0), drift=None, age=0.02, err=0, temp=30, erpm=0.0, rng=None):
@@ -123,3 +123,18 @@ def test_hold_targets_forgive_a_flicker_at_the_limit():
     assert why == "" and np.degrees(q[1]) == 0.0
     q, why = hold_targets(ak, [10.0, -19.4, 30.0, 0.0], pre)          # 0.6 deg: not a flicker
     assert q is None and "AK45_2" in why and "0.6" in why
+
+
+def test_servos_stay_when_a_reinit_finds_the_arm_up():
+    assert at_hanging([0.0, 0.02, -0.03, 0.05])
+    assert not at_hanging([-0.5, 0.0, 0.0, 1.1])
+
+
+def test_a_released_motor_keeps_its_zero_wherever_the_arm_lies():
+    """/can/release keeps the motors powered: measuring anew with the arm on the table would move robot 0 (sim check
+    2026-11-29: the elbow 61 deg off)."""
+    old = {1: 1.0, 2: 2.0, 3: 3.0, 4: 4.0}
+    st = {1: "Released", 2: "Released", 3: "NotArmed", 4: "Released"}
+    assert plan_presets(st, old, [10.0, 20.0, 30.0, 40.0]) == ([1.0, 2.0, 30.0, 4.0], [3], "")
+    presets, _, why = plan_presets(st, None, [10.0, 20.0, 30.0, 40.0])
+    assert presets is None and "does not know" in why

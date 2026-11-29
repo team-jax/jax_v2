@@ -10,11 +10,14 @@ rebuilding wait sets in Python and handing callbacks between threads; under load
 (chain time 0.2-0.3x wall time). Nothing here may block: the execute callback awaits, it never sleeps.
 
 Start (else aborted, nothing sent): /can/status OK/WARN, armed, not e-stopped; all 14 joints within 3 deg of 0
-(AK45 measured, servos last sent: the chain starts from the hanging pose); fresh /finger/pressure; a cube from
+(AK45 measured, servos last sent: the chain starts from the hanging pose); fresh /finger/pressure (waited for); a cube from
 the goal's source (vision: valid frame <= 0.5 s old; sim_truth: message <= 0.5 s old; manual: in reach_mask).
 Stop: cancel -> canceled; /can/status ERROR / estop / not armed, a command rejected or not sent or without a
-result within 0.5 s, AK45 tracking error > 10 deg for 0.5 s, pressure older than 0.5 s, ChainError, cube
+result within 0.5 s, AK45 tracking error > 10 deg for 0.5 s, pressure older than 10 s, ChainError, cube
 missing > 120 steps in raise/settle/push -> aborted; chain failed -> failed; done -> success.
+Lower (cube_source "lower"): the sent targets of the last run played backward to the hanging pose (LowerPath), with
+the same stop conditions and pause; a STOP is cleared first (/can/arm) when no motor rebooted.
+Pause: pressure older than 0.5 s -> nothing is sent and the chain does not advance until the next frame.
 """
 import json
 import math
@@ -32,22 +35,29 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.task import Future
 from sensor_msgs.msg import JointState
+from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker
 
-from jax_common.joints import JointTable, default_table_path
+from jax_common import preset
+from jax_common.joints import JointTable, default_table_path, with_zero
 from jax_interfaces.action import Grasp
 from jax_interfaces.msg import CommandResult, CubeState, Pressure
 from jax_policy.chain import Chain, ChainError, StepInput
-from jax_policy.constants import DT, JOINTS
+from jax_policy.constants import DT, D_SPEC, JOINTS, LIMITS_V3_RAD
 from jax_policy.kinematics import Kinematics
 from jax_policy.paths import default_deploy_dir, default_urdf
 from jax_policy.policy import OnnxPolicy
+from jax_policy.table_shift import ShiftedChain
 from jax_policy.tables import Tables
-from jax_robot.grasp_logic import (GraspError, ManualCube, ResultCheck, SimTruthCube, TrackingMonitor, VisionCube,
-                                   can_status_problem, check_start, doc_to_base)
+from jax_robot.grasp_logic import (GraspError, LowerPath, ManualCube, ResultCheck, SimTruthCube, TrackingMonitor,
+                                   VisionCube, can_status_problem, check_start, cube_height_problem, doc_to_base, hand_up,
+                                   lower_arm_problem, lower_start_problem, table_dz)
 
 RESULT_TIMEOUT_S = 0.5
-PRESSURE_STALE_S = 1.2   # 사용자 결정 2026-11-28 (0.5 → 1.2): STM 펌웨어가 송신 실패 때 최대 1 s 기다려 0x006 이 0.5~0.7 s 끊김. ARCHITECTURE §9 #18
+# 사용자 결정 2026-11-29 (ARCHITECTURE §9 #18): 실물 STM 이 0x006 을 0.7~8.5 s 씩 빼먹는다. 늦으면 잡기를 끊지 않고
+# 그 자리에서 기다렸다가(아무것도 보내지 않음) 다음 프레임부터 이어서 한다. LOST 를 넘기면 중단.
+PRESSURE_STALE_S = 0.5
+PRESSURE_LOST_S = 10.0
 AK45_STALE_S = 0.5
 STATUS_WAIT_S = 2.0
 MISSING_LIMIT = 120              # 2 s without a cube measurement (raise, settle, push only; TODO #9)
@@ -71,12 +81,14 @@ class _Run:
     def __init__(self, goal_handle, chain, cube, source):
         self.goal_handle = goal_handle
         self.chain = chain
+        self.path = None               # LowerPath: this run lowers the arm (no chain, no cube)
         self.cube = cube
         self.source = source
         self.tracking = TrackingMonitor()
         self.results = ResultCheck()
         self.pending = {}              # (dev, sec, nanosec) -> (expected ids, monotonic sent)
         self.ticks = 0
+        self.waiting = False           # holding until the next pressure frame
         self.last = None               # last StepOutput
         self.q_sent = np.zeros(14)
         self.outcome = None            # (stage, message)
@@ -109,7 +121,8 @@ class _Run:
 class RobotService(Node):
     def __init__(self):
         super().__init__("robot_service")
-        table = JointTable.load(self.declare_parameter("joints_file", "").value or default_table_path())
+        table = self.table = JointTable.load(self.declare_parameter("joints_file", "").value or default_table_path())
+        self.preset_file = self.declare_parameter("preset_file", "").value
         self.ids = {"ak45": [], "finger": [], "servo": []}
         self.names = {"ak45": [], "finger": [], "servo": []}
         for kind, ids, dev in (("ak45", (1, 2, 3, 4), "ak45"), ("servo", range(0, 6), "finger"),
@@ -129,6 +142,7 @@ class RobotService(Node):
         self.status_t = None
         self.joint_q = {}              # name -> rad (AK45 measured, servos last sent)
         self.ak45_meas_t = None
+        self.trail = []                # targets sent since the hanging pose (the way back for "lower")
         self.pressure = None           # (monotonic, adc01, force_n)
         self.vision = VisionCube()
         self.sim_truth = SimTruthCube()
@@ -144,6 +158,7 @@ class RobotService(Node):
         sub(PoseStamped, "/sim/truth/cube", self._on_sim_truth, rel)
         self.pubs = {d: self.create_publisher(JointState, f"/{d}/command", rel) for d in DEVICES}
         self.marker_pub = self.create_publisher(Marker, "/robot/cube_marker", rel)
+        self.arm_cli = self.create_client(Trigger, "/can/arm")
         self.server = ActionServer(self, Grasp, "/robot/grasp", execute_callback=self._execute,
                                    goal_callback=self._on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT)
         self.create_timer(DT, self._tick)
@@ -154,6 +169,8 @@ class RobotService(Node):
         if msg.status:
             self.status = msg.status[0]
             self.status_t = time.monotonic()
+            if not self._status_is("armed"):         # released or restarted: the arm is not where it was left
+                self.trail = []
 
     def _on_state(self, dev, msg):
         for n, p in zip(msg.name, msg.position):
@@ -192,7 +209,26 @@ class RobotService(Node):
         if why:
             run.finish("aborted", why)
 
+    def _arm_limits(self):
+        """(7, 2) rad: the chain's limits cut to what the arm's servos reach with their calibrated zeros (preset.json)."""
+        lim = np.array(LIMITS_V3_RAD[:7], float)
+        try:
+            zeros = preset.load(self.preset_file, self.table)
+        except ValueError as e:
+            raise GraspError(f"servo preset: {e}")
+        for i, name in enumerate(JOINTS[:7]):
+            j = self.table.by_joint(name)
+            lo, hi = np.radians((with_zero(j, zeros[j.id]) if j.kind == "servo" else j).limit_deg)
+            lim[i] = max(lim[i, 0], lo), min(lim[i, 1], hi)
+        return lim
+
     # ------------------------------------------------------------- checks
+    def _status_values(self):
+        return {v.key: v.value for v in self.status.values} if self.status is not None else {}
+
+    def _status_is(self, key):
+        return self._status_values().get(key) == "true"
+
     def _bus_problem(self, start=False):
         s, t = self.status, self.status_t
         if s is None:
@@ -200,11 +236,11 @@ class RobotService(Node):
         return can_status_problem(_level(s.level) >= _level(DiagnosticStatus.ERROR), s.message,
                                   {v.key: v.value for v in s.values}, time.monotonic() - t, start)
 
-    def _pressure_problem(self):
+    def _pressure_problem(self, limit_s):
         if self.pressure is None:
             return "no finger pressure (/finger/pressure; is finger_node running?)"
         age = time.monotonic() - self.pressure[0]
-        if age > PRESSURE_STALE_S:
+        if age > limit_s:
             return f"finger pressure stale: /finger/pressure {age:.2f} s old (finger_node or STM lost?)"
         return None
 
@@ -220,20 +256,62 @@ class RobotService(Node):
         finally:
             self.destroy_timer(timer)
 
+    async def _wait_until(self, cond, timeout):
+        end = time.monotonic() + timeout
+        while not cond() and time.monotonic() < end:
+            await self._sleep(0.02)
+        return cond()
+
+    async def _start_lower(self, goal_handle):
+        """Lower the arm the way it came up. Nothing is sent, and a STOP is not cleared, before every check passes."""
+        await self._wait_until(lambda: self.status is not None, STATUS_WAIT_S)
+        why = lower_start_problem(dict(self.joint_q), self.trail) or lower_arm_problem(self._status_values())
+        if why:
+            raise GraspError(why)
+        await self._wait_until(lambda: self._pressure_problem(PRESSURE_STALE_S) is None, PRESSURE_LOST_S)
+        why = self._pressure_problem(PRESSURE_STALE_S)
+        if why:
+            raise GraspError(why + "; hold the arm and release it")
+        if self._status_is("estop"):
+            if not self.arm_cli.service_is_ready():
+                raise GraspError("/can/arm not available")
+            f = self.arm_cli.call_async(Trigger.Request())
+            if not await self._wait_until(f.done, STATUS_WAIT_S):
+                self.arm_cli.remove_pending_request(f)
+                raise GraspError("/can/arm: no reply")
+            await self._wait_until(lambda: not self._status_is("estop"), STATUS_WAIT_S)
+        why = self._bus_problem(start=True) or lower_start_problem(dict(self.joint_q), self.trail)
+        if why:
+            raise GraspError(why)
+        run = _Run(goal_handle, None, None, "lower")
+        run.q_sent = np.array([self.joint_q[j] for j in JOINTS])
+        run.path = LowerPath(self.trail, run.q_sent)
+        self.get_logger().info(f"lower: {len(self.trail)} recorded targets back to the hanging pose")
+        return run
+
+    def _start_problem(self):
+        why = self._bus_problem(start=True)
+        if why:
+            return why
+        if self.ak45_meas_t is None or time.monotonic() - self.ak45_meas_t > AK45_STALE_S:
+            return "no recent /ak45/state (ak45_node or AK45 feedback lost?)"
+        return check_start(dict(self.joint_q))
+
     async def _start(self, goal_handle):
         g = goal_handle.request
+        if g.cube_source == "lower":
+            return await self._start_lower(goal_handle)
+        dz, up = table_dz(g.table_d_m), hand_up(g.hand_up_m)
         end = time.monotonic() + STATUS_WAIT_S          # like init_service: the first /can/status (2 Hz) may
         while self.status is None and time.monotonic() < end:   # still be in DDS discovery
             await self._sleep(0.02)
-        why = self._bus_problem(start=True)
+        why = self._start_problem()
         if why:
             raise GraspError(why)
-        if self.ak45_meas_t is None or time.monotonic() - self.ak45_meas_t > AK45_STALE_S:
-            raise GraspError("no recent /ak45/state (ak45_node or AK45 feedback lost?)")
-        why = check_start(dict(self.joint_q))
-        if why:
-            raise GraspError(why)
-        why = self._pressure_problem()
+        end = time.monotonic() + PRESSURE_LOST_S        # the STM leaves frames out: wait for the next one
+        while self._pressure_problem(PRESSURE_STALE_S) and time.monotonic() < end:
+            await self._sleep(0.05)
+        why = self._pressure_problem(PRESSURE_STALE_S) or self._start_problem()
         if why:
             raise GraspError(why)
         if g.cube_source == "vision":
@@ -241,18 +319,24 @@ class RobotService(Node):
         elif g.cube_source == "sim_truth":
             cube = self.sim_truth
         elif g.cube_source == "manual":
-            cube = ManualCube(g.dx_m, g.dy_m, g.yaw_deg, tables=self.tables)
+            cube = ManualCube(g.dx_m, g.dy_m, g.yaw_deg, tables=self.tables, dz=dz)
         else:
-            raise GraspError(f"unknown cube_source {g.cube_source!r} (vision | sim_truth | manual)")
+            raise GraspError(f"unknown cube_source {g.cube_source!r} (vision | sim_truth | manual | lower)")
         pos, yaw = cube.start(self._now_s())
+        why = cube_height_problem(pos[2], dz) if g.cube_source == "vision" else None
+        if why:
+            raise GraspError(why)
         try:
-            chain = Chain(self.tables, self.kin, self.policy, pos, yaw)
+            chain = Chain(self.tables, self.kin, self.policy, pos - [0.0, 0.0, dz + up], yaw)
+            if abs(dz + up) > 1e-4:
+                chain = ShiftedChain(chain, D_SPEC - dz - up, self._arm_limits())
         except ChainError as e:
             raise GraspError(str(e))
         self.get_logger().info(f"grasp: cube {g.cube_source} at {np.round(pos, 3).tolist()} (document frame), "
-                               f"yaw {yaw:+.1f} deg")
+                               f"yaw {yaw:+.1f} deg, table {100 * (D_SPEC - dz):.2f} cm, hand up {1000 * up:.0f} mm")
         run = _Run(goal_handle, chain, cube, g.cube_source)
         run.yaw_deg = yaw
+        self.trail = [np.zeros(14)]
         return run
 
     # ------------------------------------------------------------- action
@@ -281,6 +365,8 @@ class RobotService(Node):
                 return res
             self.run = run
             stage, message = await run.ended     # set once by finish(): tick, result callback or shutdown
+            if run.path is not None:
+                self.trail = [] if stage == "done" else run.path.rest()
             res.stage, res.message = stage, message
             res.success = stage == "done"
             if run.last is not None and run.last.handover is not None:
@@ -323,7 +409,7 @@ class RobotService(Node):
     def _step(self, run):
         if run.goal_handle.is_cancel_requested:
             return run.finish("canceled", "canceled: holding the last targets")
-        why = self._bus_problem() or self._pressure_problem()
+        why = self._bus_problem() or self._pressure_problem(PRESSURE_LOST_S)
         if why:
             return run.finish("aborted", why)
         now = time.monotonic()
@@ -338,6 +424,15 @@ class RobotService(Node):
             if why:                              # user decision 2026-11-27: stop the AK45s where they are
                 return run.finish("aborted", why + "; AK45 held at the measured angles",
                                   final=lambda: self._publish_ak45_hold(meas))
+        waiting = self._pressure_problem(PRESSURE_STALE_S) is not None
+        if waiting != run.waiting:
+            run.waiting = waiting
+            self.get_logger().warn("grasp: " + ("pressure frame late: holding here until the next one" if waiting
+                                                else "pressure is back: going on"))
+        if waiting:                              # nothing sent: can_node resends the AK45 targets, servos keep theirs
+            return
+        if run.path is not None:
+            return self._lower_step(run)
         _, adc, force = self.pressure
         if run.source == "manual":
             # the manual cube follows the sent targets, which advance one control step per tick: stamp it with
@@ -367,6 +462,15 @@ class RobotService(Node):
         if out.stage == "done":
             run.finish("done", f"done: cube held up at the L pose (rise {out.handover['cube_rise_m'] * 100:.1f} cm)")
 
+    def _lower_step(self, run):
+        if not self._send(run, run.path.step()):
+            return
+        run.ticks += 1
+        if run.ticks % FEEDBACK_EVERY == 1 or run.path.finished:
+            run.goal_handle.publish_feedback(Grasp.Feedback(stage="lower", t=float(run.ticks * DT), missing_steps=0))
+        if run.path.finished:
+            run.finish("done", "done: the arm hangs again")
+
     def _send(self, run, q):
         """Publish the three commands unless the run has ended (checked under the run lock, final review #1)."""
         def send():
@@ -381,6 +485,8 @@ class RobotService(Node):
                 m.position = [float(q[i]) for i in self.dev_idx[d]]
                 self.pubs[d].publish(m)
             run.q_sent = np.asarray(q, float).copy()
+            if run.path is None:
+                self.trail.append(run.q_sent)
         return run.send_if_running(send)
 
     def _publish_ak45_hold(self, meas):

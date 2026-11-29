@@ -113,6 +113,7 @@ class Ros:
         self.node.create_subscription(PressureRaw, "/can/pressure_raw", self.pressure.append, rel)
         self.arm_cli = self.node.create_client(Trigger, "/can/arm")
         self.estop_cli = self.node.create_client(Trigger, "/can/estop")
+        self.release_cli = self.node.create_client(Trigger, "/can/release")
         self.executor = SingleThreadedExecutor()
         self.executor.add_node(self.node)
         self.spin = threading.Thread(target=self.executor.spin, daemon=True)
@@ -270,6 +271,24 @@ def test_estop_holds_last_target(node, ros, recorder):
     assert len(frames) >= 8
     assert all(d == bytes.fromhex("000186A0") for d in frames)
     assert recorder.between(t0, t0 + 1.0, 0x005, ext=False) == []
+
+
+def test_release_stops_the_resend_and_disarms(node, ros, recorder):
+    """The motors let go: no AK45 frame goes out any more, also not after a new /can/arm (no old target comes back)."""
+    assert ros.call(ros.arm_cli).success
+    assert list(ros.cmd("ak45", [1], [10.0]).sent_id) == [1]
+    assert ros.call(ros.estop_cli).success
+    assert ros.call(ros.release_cli).success
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    r = ros.cmd("ak45", [1], [20.0])
+    assert list(r.sent_id) == [] and "Released" in r.reason
+    time.sleep(0.5)
+    assert recorder.between(t0, time.monotonic(), 0x401) == []
+    assert ros.call(ros.arm_cli).success
+    t1 = time.monotonic()
+    time.sleep(0.5)
+    assert recorder.between(t1, time.monotonic(), 0x401) == []
 
 
 def test_feedback_loss_stops_resend_and_needs_rearm(node, ros, recorder, fake):

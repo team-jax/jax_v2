@@ -110,6 +110,15 @@ class CanNode : public rclcpp::Node {
       res->message = "estop: holding last targets";
     });
 
+    release_srv_ = create_service<Trigger>("/can/release", [this](const Trigger::Request::SharedPtr,
+                                                                  Trigger::Response::SharedPtr res) {
+      std::lock_guard<std::mutex> tx(ak45_tx_mu_);  // not between the resend thread's read and its send
+      guard_.release();
+      RCLCPP_WARN(get_logger(), "RELEASED: AK45 targets dropped, the arm is limp; /init to move again");
+      res->success = true;
+      res->message = "released: the arm is limp, Init to move again";
+    });
+
     feedback_timer_ = create_wall_timer(period(feedback_hz), [this] { publish_feedback(); });
     status_timer_ = create_wall_timer(period(status_hz), [this] { publish_status(); });
 
@@ -336,7 +345,7 @@ class CanNode : public rclcpp::Node {
   rclcpp::Publisher<PressureRaw>::SharedPtr pressure_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr status_pub_;
   rclcpp::Subscription<MotorCommand>::SharedPtr ak45_sub_, servo_sub_;
-  rclcpp::Service<Trigger>::SharedPtr arm_srv_, estop_srv_;
+  rclcpp::Service<Trigger>::SharedPtr arm_srv_, estop_srv_, release_srv_;
   rclcpp::TimerBase::SharedPtr feedback_timer_, status_timer_;
 };
 

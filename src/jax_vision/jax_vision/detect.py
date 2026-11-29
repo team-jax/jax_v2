@@ -19,8 +19,10 @@ SIDE_TOL = 0.2              # back-projected sides within (1 +- SIDE_TOL) * size
 
 # Workspace / height gates (final review): a false ID-0 decode in clutter must not pass as the cube.
 TABLE_TOP_Z = 1.2125 - 0.4725   # base_link: shoulder axis (URDF_1109) - shoulder-to-table 47.25 cm = 0.740 m
-MIN_OVER_TABLE_M = 0.025    # marker centre at least this far over the table: halfway between a marker lying
-                            # on the table (0) and a lying cube's (0.050), 25 mm margin for extrinsic error (TODO #4)
+LOWEST_TABLE_M = 0.040      # a table may be this much under TABLE_TOP_Z (jax_policy.table_shift D_MAX_M); the cube's height
+                            # against the entered table height is robot_service's check (cube_height_problem)
+MIN_OVER_TABLE_M = 0.025 - LOWEST_TABLE_M   # marker centre at least this far over TABLE_TOP_Z: on the lowest table halfway
+                            # between a marker lying on it (0) and a lying cube's (0.050), 25 mm margin (TODO #4)
 MAX_OVER_TABLE_M = 0.30     # ... and at most this far (lifted cube: top ~0.21 m over the table, README 7.8)
 REACH_REF_DOC = (-0.285, 0.26)   # model README 10 reach area (reach_mask_v65), document frame (m)
 REACH_DX = (-0.20, 0.04)

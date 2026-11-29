@@ -66,6 +66,48 @@ TEST_F(Guard, EStopBlocksNewButKeepsHold) {
   EXPECT_EQ(*g.target(1), 10.0);
 }
 
+TEST_F(Guard, ReleaseDropsTheTargetsAndDisarms) {
+  g.arm();
+  g.on_feedback(fb(1), t0);
+  g.set_target(1, 10.0);
+  g.estop();
+  g.release();
+  EXPECT_FALSE(g.armed());
+  EXPECT_FALSE(g.estopped());
+  EXPECT_FALSE(g.target(1).has_value());
+  EXPECT_EQ(g.check(1, t0), Block::Released);
+  EXPECT_EQ(g.check_hold(1, t0), Block::Released);
+  g.arm();                                     // the old target must not come back
+  EXPECT_FALSE(g.target(1).has_value());
+  EXPECT_EQ(g.check(1, t0), Block::None);
+}
+
+// A released motor keeps its zero (it never lost power), one that rebooted meanwhile does not.
+TEST_F(Guard, ReleasedMotorThatRebootedIsNotArmed) {
+  g.arm();
+  g.on_feedback(fb(1), t0);
+  g.on_feedback(fb(2), t0);
+  g.release();
+  EXPECT_EQ(g.check(1, t0 + ms(300)), Block::NoFeedback);
+  g.on_feedback(fb(1), t0 + ms(300));          // back after a gap
+  EXPECT_EQ(g.check(1, t0 + ms(300)), Block::NotArmed);
+  EXPECT_EQ(g.check(3, t0), Block::NotArmed);  // never heard of
+}
+
+TEST_F(Guard, ReleaseBeforeArmChangesNothing) {
+  g.on_feedback(fb(1), t0);
+  g.release();
+  EXPECT_EQ(g.check(1, t0), Block::NotArmed);
+}
+
+TEST_F(Guard, MotorThatLostPowerBeforeTheReleaseStaysNotArmed) {
+  g.arm();
+  g.on_feedback(fb(1), t0);
+  g.on_feedback(fb(1), t0 + ms(300));          // NeedsRearm
+  g.release();
+  EXPECT_EQ(g.check(1, t0 + ms(300)), Block::NotArmed);
+}
+
 TEST_F(Guard, FeedbackGapRequiresRearm) {
   g.arm();
   g.on_feedback(fb(1), t0);

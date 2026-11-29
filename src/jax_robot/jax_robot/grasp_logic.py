@@ -19,8 +19,9 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from jax_policy.constants import BASE_POS, BASE_YAW, CUBE_REF_XY, DT, JOINTS
+from jax_policy.constants import BASE_POS, BASE_YAW, CUBE_REF_XY, D_SPEC, DT, JOINTS
 from jax_policy.grasp import TOUCH_N, digit_forces
+from jax_policy.table_shift import D_MAX_M, D_MIN_M
 
 CUBE_REF_Z = 0.760          # README 10: reference cube centre height (document frame)
 STALE_S = 0.5               # a cube measurement older than this does not start a grasp / is not re-sent
@@ -178,10 +179,10 @@ class ManualCube:
     finger 1 or 2 >= TOUCH_N) the cube is assumed to move with the fingertip midpoint of the sent targets
     (provisional). Not "all three digits": finger 1 often stays light while thumb + finger 2 already lift."""
 
-    def __init__(self, dx: float, dy: float, yaw_deg: float, tables=None):
+    def __init__(self, dx: float, dy: float, yaw_deg: float, tables=None, dz: float = 0.0):
         self.dx, self.dy, self.yaw = float(dx), float(dy), float(yaw_deg)
         self.tables = tables
-        self.pos = np.array([CUBE_REF_XY[0] + self.dx, CUBE_REF_XY[1] + self.dy, CUBE_REF_Z])
+        self.pos = np.array([CUBE_REF_XY[0] + self.dx, CUBE_REF_XY[1] + self.dy, CUBE_REF_Z + float(dz)])
         self.offset = None
 
     def start(self, now_s: float):
@@ -293,3 +294,97 @@ class ResultCheck:
             if self.drops[i] > TX_DROP_MAX_TICKS:
                 return f"ak45 {i}: tx dropped {self.drops[i]} ticks in a row ({reason.strip()})"
         return None
+
+
+# ------------------------------------------------------------- 내리기 (docs/superpowers/specs/2026-11-29-stop-recovery-design.md)
+LOWER_AK45_RAD_S = 0.5      # half the raise's limit
+LOWER_SERVO_RAD_S = 1.0
+LOWER_START_MAX_RAD = math.radians(15.0)
+_LOWER_RATE = np.array([LOWER_AK45_RAD_S] * 4 + [LOWER_SERVO_RAD_S] * 10)      # JOINTS order: AK45 1-4 first
+
+
+class LowerPath:
+    """The targets of the last run played backward to the hanging pose: from where the arm is, along the same polyline in
+    joint space, every joint at or below its lowering speed. Time spent holding still on the way up costs nothing."""
+
+    def __init__(self, trail, q_now):
+        self.q = np.asarray(q_now, float).copy()
+        self.points = [np.asarray(p, float) for p in reversed(trail)] + [np.zeros(14)]
+        self.k = 0
+
+    @property
+    def finished(self) -> bool:
+        return self.k >= len(self.points)
+
+    def step(self) -> np.ndarray:
+        left = DT
+        while left > 0.0 and not self.finished:
+            d = self.points[self.k] - self.q
+            need = float(np.max(np.abs(d) / _LOWER_RATE))
+            if need <= left:
+                self.q = self.points[self.k].copy()
+                left -= need
+                self.k += 1
+            else:
+                self.q = self.q + d * (left / need)
+                left = 0.0
+        return self.q.copy()
+
+    def rest(self):
+        """The way still to go, as a trail (hanging pose first): a lowering stopped half way can go on."""
+        return list(reversed(self.points[self.k:])) + [self.q.copy()]
+
+
+def lower_start_problem(joint_q, trail):
+    """Reason not to lower, or None. joint_q: name -> rad (AK45 measured, servos last sent)."""
+    if not trail:
+        return "nothing to lower: no recorded way up (hold the arm and release it)"
+    missing = [j for j in JOINTS if j not in joint_q]
+    if missing:
+        return f"joint state missing for {missing}"
+    far = [f"{j} {math.degrees(joint_q[j]):+.1f} deg (left at {math.degrees(v):+.1f})"
+           for j, v in zip(JOINTS, trail[-1]) if abs(joint_q[j] - v) > LOWER_START_MAX_RAD]
+    if far:
+        return "the arm is not where the last run left it: " + ", ".join(far) + "; hold the arm and release it"
+    return None
+
+
+def lower_arm_problem(kv):
+    """Reason not to clear an e-stop (/can/arm) for a lowering, or None: a motor that rebooted has another zero."""
+    if kv.get("armed") != "true":
+        return "not armed: Init first"
+    bad = [f"ak45_{i} {kv.get(f'ak45_{i}_hold')}" for i in AK45_IDS
+           if kv.get(f"ak45_{i}_hold", "None") != "None"]
+    return ("cannot clear the STOP: " + ", ".join(bad) + "; hold the arm and release it") if bad else None
+
+
+# ------------------------------------------------------------- table height (jax_policy.table_shift)
+CUBE_HEIGHT_TOL_M = 0.015   # measured cube height against the entered table height
+
+
+def table_dz(table_d_m: float) -> float:
+    """Goal table_d_m (0: the trained height) -> how much higher the table is than the trained one (m)."""
+    d = float(table_d_m) or D_SPEC
+    if not D_MIN_M - 1e-9 <= d <= D_MAX_M + 1e-9:
+        raise GraspError(f"table height {100 * d:.1f} cm: shoulder axis -> table top must be within "
+                         f"{100 * D_MIN_M:.2f}..{100 * D_MAX_M:.2f} cm")
+    return D_SPEC - d
+
+
+def cube_height_problem(cube_z: float, dz: float):
+    """A cube seen higher or lower than one lying on the entered table: the height (or the camera) is wrong. None = fine."""
+    off = float(cube_z) - (CUBE_REF_Z + dz)
+    if abs(off) <= CUBE_HEIGHT_TOL_M:
+        return None
+    return (f"the cube is {1000 * off:+.0f} mm off the entered table height: by the camera the table is at "
+            f"{100 * (D_SPEC - dz - off):.1f} cm, entered {100 * (D_SPEC - dz):.1f} cm")
+
+
+HAND_UP_MAX_M = 0.010       # 5 mm halves the fingers' force on the table, 15 mm loses half of the cubes (sim, 2026-11-30)
+
+
+def hand_up(m: float) -> float:
+    """Goal hand_up_m: the hand works this much higher over the (real) table."""
+    if not 0.0 <= float(m) <= HAND_UP_MAX_M + 1e-9:
+        raise GraspError(f"hand clearance {1000 * m:.0f} mm: must be within 0..{1000 * HAND_UP_MAX_M:.0f} mm")
+    return float(m)

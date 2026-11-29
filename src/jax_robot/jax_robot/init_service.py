@@ -2,7 +2,8 @@
 
 Order: CAN status -> AK45 feedback window (healthy, still) -> table height (camera depth + TF) ->
 presets (kept if the motor did not reboot, else measured) -> device nodes connected to can_node ->
-set_preset x3 -> /can/arm -> AK45 hold at the current pose -> servos to the start pose (0 rad; not with skip_servos).
+a pressure frame (the STM is alive; not with skip_servos) -> set_preset x3 -> /can/arm -> AK45 hold at the current pose
+-> servos to the start pose (0 rad; not with skip_servos, and not when a re-init finds the arm up).
 Nothing changes if a check before arming fails; a failure after arming triggers /can/estop.
 Idle, init_service subscribes to /can/status (2 Hz) and /tf_static (latched; kept from the start like the old
 TransformListener, so the camera pose is known at /init). Everything else it reads is subscribed while an /init
@@ -29,9 +30,10 @@ from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer
 
 from jax_common.joints import JointTable, default_table_path
-from jax_interfaces.msg import Ak45Feedback, CommandResult
+from jax_interfaces.msg import Ak45Feedback, CommandResult, PressureRaw
 from jax_interfaces.srv import Init, SetPreset
-from jax_robot.init_logic import Sample, analyze_window, effective_blocks, hold_targets, plan_presets, table_d_from_depth
+from jax_robot.init_logic import (Sample, analyze_window, at_hanging, effective_blocks, hold_targets, plan_presets,
+                                  table_d_from_depth)
 
 TABLE_D_SPEC_M = 0.4725
 TABLE_D_TOL_M = 0.010
@@ -39,6 +41,7 @@ WINDOW_S = 1.0
 SERVICE_TIMEOUT_S = 5.0
 RESULT_TIMEOUT_S = 2.0
 PROBE_TIMEOUT_S = 0.5
+STM_TIMEOUT_S = 10.0              # a pressure frame within this proves the STM is alive (real gaps: up to 8.5 s)
 DEVICES = ("ak45", "finger", "servo")
 DEPTH_TIMEOUT_S = 2.0
 DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
@@ -73,6 +76,7 @@ class InitService(Node):
         self.K = None
         self.results = {d: deque(maxlen=200) for d in ("ak45", "finger", "servo")}
         self.init_subs = []                      # feedback + command results, only while /init runs (_listen)
+        self.stm_frames = 0                      # 0x006 frames since this /init began
         self.camera_subs = []                    # depth + camera_info + /tf, only while /init measures the table
         self.tf = Buffer()
         self.create_subscription(DiagnosticArray, "/can/status", self._on_status, rel, callback_group=self.cb)
@@ -106,6 +110,9 @@ class InitService(Node):
     def _on_feedback(self, fb):
         self.samples.append((time.monotonic(), Sample(list(fb.position_deg), list(fb.speed_erpm), list(fb.age_s),
                                                       list(fb.error), list(fb.temperature_c))))
+
+    def _on_pressure_raw(self, _):
+        self.stm_frames += 1
 
     # ------------------------------------------------------------- helpers
     @staticmethod
@@ -189,9 +196,11 @@ class InitService(Node):
         self.samples.clear()
         for q in self.results.values():
             q.clear()
+        self.stm_frames = 0
         sub, rel = self.create_subscription, QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
         self.init_subs = [sub(Ak45Feedback, "/can/ak45/feedback", self._on_feedback, qos_profile_sensor_data,
                               callback_group=self.cb)]
+        self.init_subs.append(sub(PressureRaw, "/can/pressure_raw", self._on_pressure_raw, rel, callback_group=self.cb))
         for d in self.results:      # rclpy inspects the callback signature: no bare builtin methods
             self.init_subs.append(sub(CommandResult, f"/{d}/command_result", lambda m, q=self.results[d]: q.append(m),
                                       rel, callback_group=self.cb))
@@ -219,7 +228,7 @@ class InitService(Node):
     def _blocks(self):
         return effective_blocks({v.key: v.value for v in self.status.values})
 
-    def _table_d(self):
+    def _table_d(self, expect_m):
         self._wait(lambda: self.depth is not None and self.K is not None, DEPTH_TIMEOUT_S, "camera depth image")
         try:
             t = self.tf.lookup_transform("base_link", OPTICAL_FRAME, Time(), timeout=rclpy.duration.Duration(seconds=2.0))
@@ -237,9 +246,9 @@ class InitService(Node):
         d, why = table_d_from_depth(depth, self.K, T)
         if d is None:
             raise InitError(why)
-        if abs(d - TABLE_D_SPEC_M) > TABLE_D_TOL_M:
+        if abs(d - expect_m) > TABLE_D_TOL_M:
             raise InitError(f"table height: shoulder axis -> table {d * 100:.1f} cm, expected "
-                            f"{TABLE_D_SPEC_M * 100:.2f} +- {TABLE_D_TOL_M * 100:.0f} cm (model training range)")
+                            f"{expect_m * 100:.2f} +- {TABLE_D_TOL_M * 100:.0f} cm (the height that was entered)")
         return d
 
     # ------------------------------------------------------------- /init
@@ -275,13 +284,20 @@ class InitService(Node):
                 raise InitError(why)
             # 4. table height
             if not req.skip_table_check:
-                res.table_d_m = self._table_d()
+                res.table_d_m = self._table_d(req.table_d_m or TABLE_D_SPEC_M)
                 self._unlisten_camera()
             # 5. presets
             presets, new, why2 = plan_presets(self._blocks(), self.presets, measured)
             if presets is None:
                 raise InitError(why2)
             self._wait_devices_connected()
+            if not req.skip_servos:              # servos have no feedback: a dead STM would look like a success
+                end = time.monotonic() + STM_TIMEOUT_S
+                while self.stm_frames == 0 and time.monotonic() < end:
+                    time.sleep(0.02)
+                if self.stm_frames == 0:
+                    raise InitError(f"STM not answering: no pressure frame (0x006) in {STM_TIMEOUT_S:.0f} s; reset the "
+                                    "STM (nothing changed). The arm alone: skip_servos")
             # 6-7. presets, arm
             self._call("ak45", SetPreset.Request(preset_deg=presets))
             self._call("finger", SetPreset.Request(preset_deg=[]))
@@ -296,7 +312,8 @@ class InitService(Node):
                 raise InitError(why3)
             self._command("ak45", [j.joint for j in self.ak45], q, [1, 2, 3, 4])
             # 9. servo start pose (jumps: someone must be watching); not while calibrating, one by one from the page then
-            if not req.skip_servos:
+            servos = not req.skip_servos and at_hanging(q)
+            if servos:
                 self._command("finger", self.fingers, [0.0] * len(self.fingers), [0, 1, 2, 3, 4, 5])
                 self._command("servo", self.servos, [0.0] * len(self.servos), [6, 7, 8, 9])
             self.presets = {i: p for i, p in zip((1, 2, 3, 4), presets)}
@@ -305,7 +322,8 @@ class InitService(Node):
             res.message = (f"ready: presets {[round(p, 2) for p in presets]} deg "
                            f"(measured motors {new or 'none'}), table "
                            + ("skipped" if req.skip_table_check else f"{res.table_d_m * 100:.1f} cm")
-                           + (", servos not moved" if req.skip_servos else ""))
+                           + ("" if servos else ", servos not moved" if req.skip_servos
+                              else ", servos not moved: the arm is up (lower it)"))
             self.get_logger().info(res.message)
         except Exception as e:                   # InitError, or a bug: never let it escape the service callback
             res.success = False

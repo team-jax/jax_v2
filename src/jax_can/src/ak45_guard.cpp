@@ -8,6 +8,7 @@ const char* to_string(Block b) {
   switch (b) {
     case Block::None: return "None";
     case Block::NotArmed: return "NotArmed";
+    case Block::Released: return "Released";
     case Block::EStop: return "EStop";
     case Block::NoFeedback: return "NoFeedback";
     case Block::NeedsRearm: return "NeedsRearm";
@@ -34,6 +35,7 @@ void Ak45Guard::on_feedback(const Ak45Feedback& fb, Clock::time_point now) {
   Slot& s = slots_[i];
   if (s.last && now - s.last_rx >= timeout_) {
     s.needs_rearm = true;
+    s.released = false;
     s.target.reset();
   }
   if (fb.error != 0) {  // stall/over-current etc.: do not drive back to the old pose by itself
@@ -49,12 +51,22 @@ void Ak45Guard::arm() {
   std::lock_guard<std::mutex> lk(mu_);
   armed_ = true;
   estop_ = false;
-  for (auto& s : slots_) s.needs_rearm = false;
+  for (auto& s : slots_) s.needs_rearm = s.released = false;
 }
 
 void Ak45Guard::estop() {
   std::lock_guard<std::mutex> lk(mu_);
   estop_ = true;
+}
+
+void Ak45Guard::release() {
+  std::lock_guard<std::mutex> lk(mu_);
+  for (auto& s : slots_) {
+    s.released = s.released || (armed_ && s.last && !s.needs_rearm);
+    s.target.reset();
+  }
+  armed_ = false;
+  estop_ = false;
 }
 
 bool Ak45Guard::armed() const {
@@ -69,8 +81,11 @@ bool Ak45Guard::estopped() const {
 
 Block Ak45Guard::check_hold_locked(int i, Clock::time_point now) const {
   if (i < 0) return Block::NoFeedback;
-  if (!armed_) return Block::NotArmed;
   const Slot& s = slots_[i];
+  if (!armed_) {
+    if (!s.released) return Block::NotArmed;
+    return now - s.last_rx >= timeout_ ? Block::NoFeedback : Block::Released;
+  }
   if (!s.last || now - s.last_rx >= timeout_) return Block::NoFeedback;
   if (s.last->error != 0) return Block::MotorError;
   if (s.needs_rearm) return Block::NeedsRearm;
@@ -80,8 +95,7 @@ Block Ak45Guard::check_hold_locked(int i, Clock::time_point now) const {
 
 Block Ak45Guard::check(uint8_t id, Clock::time_point now) const {
   std::lock_guard<std::mutex> lk(mu_);
-  if (!armed_) return Block::NotArmed;
-  if (estop_) return Block::EStop;
+  if (armed_ && estop_) return Block::EStop;
   return check_hold_locked(index(id), now);
 }
 

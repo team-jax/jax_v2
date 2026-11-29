@@ -1,4 +1,5 @@
 """init_service decisions, pure Python (docs/ARCHITECTURE.md §5.4, plan 3 Global Constraints)."""
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -6,6 +7,7 @@ import numpy as np
 from jax_common.joints import ak45_joint_deg
 
 HOLD_SLACK_DEG = 0.5              # feedback resolution 0.1 deg: a joint this little outside its limit is at the limit
+HANGING_DEG = 5.0
 MIN_SAMPLES = 20                  # 1.0 s window at 50 Hz feedback
 FRESH_S = 0.1
 MAX_TEMP_C = 100                  # 사용자 결정 2026-11-28 (60 → 100, can_node max_temperature_c 와 같게). ARCHITECTURE §9 #17
@@ -15,7 +17,7 @@ SHOULDER_Z_BASE = 1.2125          # shoulder pitch axis in base_link (URDF_1109)
 TABLE_Z_BAND = (0.4, 1.1)         # base_link z kept when looking for the table (drops floor, stand top)
 BIN_M = 0.005
 MIN_TABLE_FRACTION = 0.10
-KEEP_BLOCKS = ("None",)                      # feedback continuous since the last arm: preset still valid
+KEEP_BLOCKS = ("None", "Released")          # feedback continuous since the last arm: preset still valid
 MEASURE_BLOCKS = ("NotArmed", "NeedsRearm")  # never armed / rebooted since: measure a new preset
 
 
@@ -31,6 +33,11 @@ def hold_targets(joints, position_deg, presets):
             return None, f"{j.name} at {q:.1f} deg is {over:.1f} deg outside its limit [{lo:g}, {hi:g}]"
         out.append(float(np.radians(min(max(q, lo), hi))))
     return out, ""
+
+
+def at_hanging(q_rad):
+    """The arm (AK45 1-4, rad) hangs: the servos may jump to their start pose."""
+    return all(abs(q) <= math.radians(HANGING_DEG) for q in q_rad)
 
 
 @dataclass
