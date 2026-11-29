@@ -68,6 +68,9 @@ footer { display:grid; grid-template-columns:repeat(4,1fr) 1.6fr; gap:10px; }
 .m .v small { font-size:12px; color:var(--off); font-weight:500; margin-left:6px; }
 .m .v small.ok { color:var(--ok); } .m .v small.warn { color:var(--warn); } .m .v small.bad { color:var(--bad); }
 .m.stale .v span { color:var(--dim); }
+.m .d { font-size:11px; color:var(--dim); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.m .d b { font-weight:600; color:var(--text); } .m .d b.ok { color:var(--ok); } .m .d b.warn { color:var(--warn); }
+.m .d b.bad { color:var(--bad); }
 .p { display:grid; grid-template-columns:repeat(6,1fr); gap:6px; align-items:end; height:42px; margin-top:6px; }
 .p i { background:var(--blue); border-radius:3px; height:2px; transition:height .1s linear; }
 .p.grip i { background:var(--ok); }

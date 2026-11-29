@@ -5,6 +5,12 @@ import { initCtl, renderCtl, showCtl } from './ctl.js';
 const $ = (id) => document.getElementById(id);
 const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
 const PRESSURE_FULL_N = 3.0;            // bar height 100 %
+// can_node's per-motor Block (jax_can ak45_guard.hpp) -> footer status line
+const AK_BLOCK = {
+  None: ['정상 (armed)', 'ok'], NotArmed: ['Init 전', 'warn'], NeedsRearm: ['재부팅·끊김 → Init', 'warn'],
+  EStop: ['STOP', 'bad'], NoFeedback: ['피드백 없음', 'bad'], MotorError: ['모터 에러', 'bad'],
+  OverTemp: ['과열 (can_node 재시작)', 'bad'],
+};
 const LOST_AFTER_MS = 1500;             // no state for this long -> connection lost (server sends 15 Hz)
 const REPLY_MS = 4000;
 
@@ -158,6 +164,16 @@ function render(s) {
     sm.className = s.stale.can || !blk ? '' : blk === 'None' ? 'ok'
       : blk === 'NotArmed' ? '' : blk === 'NeedsRearm' ? 'warn' : 'bad';
     sm.title = blk || '';
+    // status line from can_node (/can/status + /can/ak45/feedback): there before Init, when the angle is not
+    const fb = !s.ctl_stale.fb && (s.ak45_fb || []).find((r) => r.id === i + 1);
+    const [txt, cls] = s.stale.can ? ['can_node 없음', 'bad'] : AK_BLOCK[blk] || [blk || '상태 없음', 'bad'];
+    const parts = [`<b class="${cls}">${txt}</b>`];
+    if (fb) {
+      if (fb.err) parts.push(`<b class="bad">에러 ${fb.err}</b>`);
+      else if (fb.age === null || fb.age > 0.2) parts.push('<b class="bad">피드백 끊김</b>');
+      parts.push(`<b class="${fb.temp >= 75 ? 'warn' : ''}">${fb.temp}°C</b>`, `${fb.cur.toFixed(2)} A`);
+    }
+    tile.querySelector('.d').innerHTML = parts.join(' · ');
   }
   const p = $('pressure');
   p.classList.toggle('grip', s.grip);
