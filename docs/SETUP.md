@@ -464,7 +464,7 @@ docker compose -f docker/compose.yaml run --rm -v /tmp/camera:/out robot bash -c
 | yaw, x, y, z | **재지 않는다**(평면으로는 알 수 없다) | 출력 줄은 지금 TF의 값을 그대로 둔다 |
 
 - 끝에 나오는 `export JAX_XACRO_ARGS="camera_mount:=custom …"`은 **지금 TF의 위치와 yaw + 잰 피치·롤**이다. 실행 중에 적용하는 것은 없다: 사람이 보고 export한 뒤 다시 띄운다. 이 줄로 만든 모델의 기울기가 잰 값과 0.1° 안인지는 `jax_vision/test/test_tilt.py`가 확인한다.
-- **손에 든 카메라의 기울기는 장착 보정이 아니다.** 재는 동안 움직였으면(퍼짐 > 0.5°) 줄을 내지 않는다. TF와 2° 넘게 다르면 `tilt vs TF`가 WARN이다.
+- **손에 든 카메라의 기울기는 장착 보정이 아니다.** 재는 동안 움직였으면(퍼짐 > 0.5°) 줄을 내지 않는다. TF와 2° 넘게 다르면 `tilt vs TF`가 WARN이다. 지금 TF는 실물에 없는 임시 자리(TODO #3)라서 **차이가 나는 것이 정상**이다(합격 조건이 아님).
 
 **스택:**
 ```bash
