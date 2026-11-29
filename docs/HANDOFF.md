@@ -173,7 +173,8 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 2. `ros2 topic hz /camera/camera/color/image_raw` ≈ 30 Hz, aligned depth도 ≈ 30 Hz.
 3. `camera_info`의 `header.frame_id`가 `camera_color_optical_frame`이고 정렬 뎁스 영상의 `frame_id`도 같은지(vision_node는 컬러 영상의 frame id로 TF를 찾는다). `d`(왜곡)가 0이 아니면 vision_node가 경고한다(무시하고 K만 씀).
 4. `color_profile:=1280,720,30`도 30 Hz로 나오는지.
-- **합격**: `/camera/camera/color/image_raw` ≈ 30 Hz, 큐브를 기준 자리에 놓으면 `/vision/cube` `valid: true`가 ≈ 30 Hz.
+- **도구(2026-11-29)**: 1–3을 한 번에 보는 것이 `camera.launch.py` + `camera_check`다(SETUP §11 "카메라만 확인"; CAN을 건드리지 않고 장착 자세를 몰라도 된다). 정렬 뎁스로 카메라 기울기도 잰다.
+- **합격**: `camera_check` 종료 코드 0(장착 자세 전), 그리고 A8 뒤에 큐브를 기준 자리에 놓으면 `/vision/cube` `valid: true`가 ≈ 30 Hz.
 
 ### A8. 카메라 장착 자세와 외부 보정 확인(#3, #4)
 - 실물 카메라가 **어디에 붙는지**에 맞춰 URDF 인자를 준다. 모델 기본값(임시 자리: 팔 어깨 하우징 위, 광축 55°)은 실물에 없는 자리다(실제 목은 몸통 가운데 꼭대기). 실물 홀더면 `camera_mount:=holder camera_pitch_deg:=<잰 각도>`(D415는 45°에서 20/164칸뿐 — 화각이 좁아 스탠드 가운데서는 오른쪽 칸이 화면 밖), 임시 자리와 같은 거치대를 만들면 기본값 그대로.
@@ -210,6 +211,8 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 ## 7. 로드맵 C — 사용자가 미룬 것
 
 ### C1. IMU로 카메라 기울기 (보류, 사용자 2026-11-27) — **D415에는 IMU가 없다**(2026-11-28 D415로 바꿈): 이 계획은 외부 IMU를 머리에 달 때만 쓸 수 있다
+> 대신 지금 되는 것(2026-11-29): `camera_check`가 **정렬 뎁스의 책상 평면**으로 피치·롤을 재고 `JAX_XACRO_ARGS` 줄을 찍는다(SETUP §11). IMU가 아니고, 실행 중 보정도 아니다. 책상이 수평이고 카메라가 고정되어 있을 때만 쓴다.
+
 명세 `_coord/d455-imu.md`. 요약:
 - 위치는 URDF 링크(`camera_parent` → `camera_mount`, `camera_xyz`), **피치·롤은 IMU로 실행 중에**(당시 D455 내장 IMU; D415는 없음) 정하고, yaw는 인자(`camera_yaw_deg`)로 준다. IMU는 중력만 보므로 **절대 피치·롤만** 알고 yaw는 모른다.
 - URDF: 피치·롤을 고정하지 않고 revolute 관절(`camera_pitch_joint`, `camera_roll_joint`)로 두어 `/joint_states`로 움직임 → TF·RViz가 따라감.

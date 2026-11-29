@@ -223,6 +223,8 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - 실행: `ros2 launch jax_vision vision.launch.py`(bringup 연결은 합칠 때). 실물 RealSense 드라이버는 `align_depth.enable:=true`가 필요하다(정렬 뎁스 토픽이 없으면 `/vision/cube`도 없다). 렌즈 왜곡은 무시하고 K만 쓴다(`camera_info.d`가 0이 아니면 한 번 경고).
 > - 전송 주의: 848×480 영상(1.2 MB)은 Fast DDS 기본 공유 메모리 세그먼트(512 KB)보다 커서 UDP로 가고, 호스트가 바쁘면 best-effort 프레임이 무더기로 빠진다(부하 25에서 100장 중 40장 도착). 시험은 `src/jax_vision/test/fastdds_shm.xml`(16 MB 세그먼트)로 막았다. 스택에서는 영상 길(카메라 → vision_node)만 `docker/fastdds_shm.xml`을 쓰고 나머지는 UDP다(§7.1).
 
+> - 카메라만 확인(2026-11-29): `jax_bringup camera.launch.py`(드라이버 + TF + vision_node, CAN 없음; 드라이버 액션은 `jax_bringup.camera` 하나를 `robot.launch.py`와 같이 쓴다) + `ros2 run jax_vision camera_check`(읽기 전용, 표 + JSON). 장착 자세 없이 스트림과 마커를 판정하고, **정렬 뎁스의 책상 평면**으로 카메라 피치·롤을 잰다(`jax_vision.tilt`; IMU가 아니다, D415에는 IMU가 없다). 결과는 사람이 넣을 `JAX_XACRO_ARGS` 한 줄로만 나오고 실행 중인 TF·제어 경로에는 손대지 않는다. 시뮬(TF와 2.3° 다른 자세로 그림)에서 기울기 오차 0.03°. 사용법·출처 표: SETUP §11.
+
 - 입력: RealSense 컬러 + 정렬된 뎁스.
 - 처리: 책상 위 50 mm 큐브를 검출하고 3D 중심과 세로축 각도를 구한다. 카메라 → 로봇 좌표 외부 보정값은 파라미터로 받는다.
 - 출력 `/vision/cube` (`jax_interfaces/CubeState`):
@@ -437,7 +439,7 @@ action/Grasp.action      string cube_source(vision|sim_truth|manual), float64 dx
 - 추가 패키지: `can-utils`, `ros-jazzy-pinocchio`, `ros-jazzy-diagnostic-updater`, RealSense(`ros-jazzy-librealsense2`, `ros-jazzy-realsense2-camera`), pip `onnxruntime`
 - 실행 옵션:
   - `--network host`: 호스트의 `can0`이 보이고, ROS DDS도 같은 네트워크로 쓴다.
-  - RealSense: compose `robot` 서비스(dev + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`, `c 189:* rmw`). ROS apt의 librealsense2 2.59는 커널 V4L2 백엔드라 `/dev/video*`(81)와 `/dev/bus/usb`(189)가 둘 다 필요하다. 바인드라서 나중에 꽂거나 리셋으로 다시 잡힌 장치도 보인다. 드라이버는 `robot.launch.py`의 `realsense2_camera_node`(SETUP §11).
+  - RealSense: compose `robot` 서비스(dev + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`, `c 189:* rmw`). ROS apt의 librealsense2 2.59는 커널 V4L2 백엔드라 `/dev/video*`(81)와 `/dev/bus/usb`(189)가 둘 다 필요하다. 바인드라서 나중에 꽂거나 리셋으로 다시 잡힌 장치도 보인다. 드라이버는 `robot.launch.py`·`camera.launch.py`의 `realsense2_camera_node`(`jax_bringup.camera`, SETUP §11).
   - `can0` 설정(`ip link set can0 up type can bitrate 1000000`)은 **호스트**에서 한다. 컨테이너에 NET_ADMIN을 주지 않는다.
 - 레포 구성:
 
@@ -483,7 +485,7 @@ docs/ARCHITECTURE.md
 ### 7.1 DDS 전송 (Fast DDS 2.14) [결정 2026-11-27]
 
 - **기본은 UDPv4만 쓴다**(`docker/fastdds_udp.xml`, compose의 `FASTRTPS_DEFAULT_PROFILES_FILE`, dev·test 컨테이너).
-- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 실물에서는 `robot.launch.py`의 RealSense 드라이버)과 받는 쪽(vision_node). vision_node는 `jax_vision/launch/vision.launch.py`가, RealSense 드라이버는 `robot.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
+- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 실물에서는 `robot.launch.py`·`camera.launch.py`의 RealSense 드라이버)과 받는 쪽(vision_node, `camera_check`). vision_node는 `jax_vision/launch/vision.launch.py`가, RealSense 드라이버는 `robot.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
 - 시험 컨테이너도 기본은 UDP다. 영상 시험(`jax_vision/test`)은 파일마다 SHM 프로필을 정한다.
 - 이유(데모 2026-11-27, 호스트 네트워크 + ipc host):
   - 새 참가자가 들어올 때(join storm) `can_node`가 DDS 안에서 330–400 ms 멈췄다. 그동안 `/can/ak45/feedback`(타이머)과 `/can/pressure_raw`가 함께 끊겼고, 커널 CAN 기록에서는 버스가 멀쩡했다. 무장 중이면 NoFeedback → NeedsRearm이 된다(잡기 거부 "AK45 1-4 NeedsRearm"). 같은 때 ak45_node도 `__rmw_publish → … → RTPSWriter::send_nts → pthread_mutex_lock`에서 400 ms 멈췄다(py-spy).
