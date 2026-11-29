@@ -57,5 +57,6 @@ for d in "$VENV"/lib/python3*/site-packages; do
   [ -d "$d" ] && export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$d"
 done
 export FASTRTPS_DEFAULT_PROFILES_FILE="$REPO/docker/fastdds_shm.xml"
+export JAX_PRESET="${JAX_PRESET:-$REPO/preset.json}"   # servo zeros of this robot (saved from the page, read by the stack)
 echo "web_node 시작 (ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}; 주소는 아래 'web_node on ...' 줄, 기본 http://localhost:8080)"
 exec ros2 run jax_web web_node "$@"

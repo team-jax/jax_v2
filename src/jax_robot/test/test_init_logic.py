@@ -108,3 +108,18 @@ def test_armed_motor_with_unknown_preset_rejected():
     assert p is None and "does not know" in why, why
     p, new, why = plan_presets({1: "None", 2: "NotArmed", 3: "None", 4: "None"}, {1: 0.0, 3: 0.0, 4: 0.0}, [1.0, 2, 3, 4])
     assert p == [0.0, 2, 0.0, 0.0] and new == [2], (p, new, why)
+
+
+def test_hold_targets_forgive_a_flicker_at_the_limit():
+    """AK45_2's limit starts at 0: measured 0.1 deg below it, the hold command was refused and /init failed after arm."""
+    from jax_common.joints import JointTable, default_table_path
+    from jax_robot.init_logic import hold_targets
+    table = JointTable.load(default_table_path())
+    ak = [table.by_motor("ak45", i) for i in (1, 2, 3, 4)]
+    pre = [10.0, -20.0, 30.0, 0.0]
+    q, why = hold_targets(ak, [10.0, -20.0, 30.1, 0.0], pre)
+    assert why == "" and np.allclose(np.degrees(q), [0, 0, 0.1, 0])
+    q, why = hold_targets(ak, [10.0, -19.9, 30.0, 0.0], pre)          # sign -1: motor +0.1 = joint -0.1, outside [0, 50]
+    assert why == "" and np.degrees(q[1]) == 0.0
+    q, why = hold_targets(ak, [10.0, -19.4, 30.0, 0.0], pre)          # 0.6 deg: not a flicker
+    assert q is None and "AK45_2" in why and "0.6" in why

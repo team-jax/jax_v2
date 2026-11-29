@@ -18,6 +18,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 
+from jax_common import preset
 from jax_common.joints import JointTable, default_table_path
 from jax_common.pressure import adc10_to_force_n, decode_pressure, reorder_pads
 from jax_devices.core import CommandError, DeviceCore
@@ -33,7 +34,10 @@ class DeviceNode(Node):
         super().__init__(f"{dev}_node")
         self.dev = dev
         path = self.declare_parameter("joints_file", "").value or default_table_path()
-        self.core = DeviceCore(JointTable.load(path), kind, ids)
+        self.table = JointTable.load(path)
+        self.core = DeviceCore(self.table, kind, ids)
+        # servo zeros measured on the real robot (jax_common.preset); read at every set_preset([]), i.e. every /init
+        self.preset_file = str(self.declare_parameter("preset_file", "").value)
         self.kind = kind
         self.seq = 0
         self.pending = OrderedDict()            # key -> (caller header, {motor id: joint rad}, sent time)
@@ -153,15 +157,23 @@ class DeviceNode(Node):
 
     # ------------------------------------------------------------- preset
     def _on_set_preset(self, req, res):
+        given = list(req.preset_deg)
         try:
-            self.core.set_preset(list(req.preset_deg))
+            default = preset.load(self.preset_file, self.table) if self.kind == "servo" and not given else None
+            self.core.set_preset(given, default)
         except ValueError as e:
             res.success, res.message = False, str(e)
             return res
-        self.last_sent.clear()
+        if self.kind == "servo" and given:         # calibration: the other servos stand where they were sent
+            for j in self.core.joints:
+                if j.id in self.core.changed_zeros:
+                    self.last_sent.pop(j.joint, None)
+        else:
+            self.last_sent.clear()
         res.success = True
         res.message = f"{self.dev} preset set" + (
-            f": {[round(v, 2) for v in req.preset_deg]} deg" if len(req.preset_deg) else " (joints.yaml zero_deg)")
+            f": {[round(v, 2) for v in given]} deg" if given else
+            f" ({self.preset_file or 'joints.yaml zero_deg'})" if self.kind == "servo" else "")
         self.get_logger().info(res.message)
         return res
 

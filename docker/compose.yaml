@@ -54,6 +54,7 @@ services:
       - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_udp.xml   # UDPv4 only (see DDS above)
       - JAX_SHM_PROFILES_FILE=/ws/docker/fastdds_shm.xml            # vision_node + RealSense driver: 16 MB SHM
       - JAX_XACRO_ARGS=${JAX_XACRO_ARGS:-}                           # camera mount (see JAX_XACRO_ARGS above)
+      - JAX_PRESET=/ws/preset.json                                   # servo zeros of this robot (robot.launch.py only)
     stdin_open: true
     tty: true
   robot:
@@ -100,6 +101,7 @@ services:
       - PYTHONDONTWRITEBYTECODE=1
       - FASTRTPS_DEFAULT_PROFILES_FILE=/ws/docker/fastdds_shm.xml   # takes the camera image: 16 MB SHM segments
       - JAX_XACRO_ARGS=${JAX_XACRO_ARGS:-}                           # web_node's 3D model = the stack's
+      - JAX_PRESET=/ws/preset.json                                   # servo zeros of this robot: the page saves them here
     command: >
       bash -c "scripts/build.sh && source /build/install/setup.bash &&
                exec /build/install/jax_web/lib/jax_web/web_node"

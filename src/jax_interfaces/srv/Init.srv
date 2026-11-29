@@ -1,5 +1,6 @@
 # init_service (docs/ARCHITECTURE.md §5.4): checks, presets, arm, hold, servo start pose.
 bool skip_table_check      # true: do not measure the table height with the camera
+bool skip_servos           # true: arm and hold the arm, send no servo command (servo calibration; a grasp needs them all)
 ---
 bool success
 string message

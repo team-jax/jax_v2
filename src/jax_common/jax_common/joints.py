@@ -3,8 +3,9 @@
 AK45: motor_deg = offset + sign * q_deg   (offset = power-on position, measured by init)
 servo: servo_deg = zero_deg + sign * q_deg (servo 0..180 deg)
 """
+import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import yaml
 
@@ -22,6 +23,7 @@ class Joint:
     sign: int
     zero_deg: float
     limit_deg: tuple                  # effective (lo, hi), degrees
+    raw_limit_deg: tuple = ()         # joints.yaml's, before the cut to what the servo reaches
 
 
 def servo_deg_from_joint(j: Joint, q_deg: float) -> float:
@@ -38,6 +40,25 @@ def ak45_motor_deg(j: Joint, q_deg: float, offset_deg: float) -> float:
 
 def ak45_joint_deg(j: Joint, motor_deg: float, offset_deg: float) -> float:
     return (motor_deg - offset_deg) / j.sign
+
+
+def servo_limit(raw_limit_deg, sign: int, zero_deg: float) -> tuple:
+    """joints.yaml's limit cut to what servo 0..180 reaches with this zero."""
+    a, b = (SERVO_MIN_DEG - zero_deg) / sign, (SERVO_MAX_DEG - zero_deg) / sign
+    lo, hi = raw_limit_deg
+    return max(lo, min(a, b)), min(hi, max(a, b))
+
+
+def with_zero(j: Joint, zero_deg: float) -> Joint:
+    """The servo joint with another zero (its effective limit follows). ValueError outside 0..180 or with no range left."""
+    if j.kind != "servo":
+        raise ValueError(f"{j.name}: only servos have a zero")
+    if not (math.isfinite(zero_deg) and SERVO_MIN_DEG <= zero_deg <= SERVO_MAX_DEG):
+        raise ValueError(f"servo {j.id} ({j.name}): zero {zero_deg!r} outside 0..180")
+    lo, hi = servo_limit(j.raw_limit_deg, j.sign, zero_deg)
+    if not lo < hi:
+        raise ValueError(f"servo {j.id} ({j.name}): zero {zero_deg:g} leaves no range")
+    return replace(j, zero_deg=float(zero_deg), limit_deg=(lo, hi))
 
 
 def default_table_path() -> str:
@@ -61,16 +82,14 @@ class JointTable:
                 sign = int(e["sign"])
                 if sign not in (1, -1):
                     raise ValueError(f"{kind} {e.get('id')}: sign must be +1 or -1, got {sign}")
-                lo, hi = (float(v) for v in e["limit_deg"])
+                lo, hi = raw = tuple(float(v) for v in e["limit_deg"])
                 zero = float(e.get("zero_deg", 0.0)) if kind == "servo" else 0.0
                 if kind == "servo":
-                    a = (SERVO_MIN_DEG - zero) / sign
-                    b = (SERVO_MAX_DEG - zero) / sign
-                    lo, hi = max(lo, min(a, b)), min(hi, max(a, b))
+                    lo, hi = servo_limit(raw, sign, zero)
                 if not lo < hi:
                     raise ValueError(f"{kind} {e.get('id')} ({e.get('joint')}): empty effective limit")
                 joints.append(Joint(kind, int(e["id"]), str(e["name"]), str(e["joint"]), int(e["isaac"]),
-                                    sign, zero, (lo, hi)))
+                                    sign, zero, (lo, hi), raw))
         seen_m, seen_j = set(), set()
         for j in joints:
             if (j.kind, j.id) in seen_m:

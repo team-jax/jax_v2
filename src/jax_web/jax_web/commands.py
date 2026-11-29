@@ -3,7 +3,8 @@
 stop, reset, init, grasp and cancel (the main page) plus the control page's can_up, stack_start, stack_stop,
 stack_restart (start / restart take an optional bool "camera") and joint (2026-11-29: one joint by hand, robot
 degrees; refused outside the joint table's effective limit, never clamped; the device nodes and can_node check
-again). reset and grasp source=sim_truth need SIM mode. One grasp at a time: a grasp is reserved the moment check() lets it through (a double click sends the second one before the first
+again), servo {id, zero} (one servo's zero: power it / move it, at most 5 deg from the zero now) and preset_save (REAL
+only). reset and grasp source=sim_truth need SIM mode. One grasp at a time: a grasp is reserved the moment check() lets it through (a double click sends the second one before the first
 goal is accepted) and stays until grasp_ended(). When the client that sent the running grasp has no connection for
 DISCONNECT_CANCEL_S, due_cancel() says so once and web_node cancels the goal (the arm holds where it is).
 Client ids are chosen by the browser and kept across reconnects (sessionStorage).
@@ -11,7 +12,8 @@ Client ids are chosen by the browser and kept across reconnects (sessionStorage)
 import math
 from dataclasses import dataclass, field
 
-ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint")
+ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint",
+           "servo", "preset_save")
 CONTROL = ("can_up", "stack_start", "stack_stop", "stack_restart")
 STARTS = ("stack_start", "stack_restart")      # optional "camera": true/false (absent: web_node's stack_camera)
 FINGER_SERVO_IDS = range(0, 6)       # finger_node: servo 0-5; servo_node: 6-9 (jax_devices.device_node)
@@ -39,7 +41,8 @@ def _number(v, limit):
 
 
 class CommandGate:
-    def __init__(self, joint_table=None):
+    def __init__(self, joint_table=None, servo_cal=None):
+        self.cal = servo_cal          # jax_web.servo_cal.ServoCal: the servo zeros in use
         self.table = joint_table      # jax_common JointTable: the joint command's names and limits
         self.grasp_client = None      # client whose grasp is reserved / running
         self.cancel_sent = False
@@ -62,11 +65,18 @@ class CommandGate:
             if mode != "SIM":
                 return Decision(False, "reset", {}, "reset: SIM only")
             return Decision(True, "reset")
-        if name == "init":                   # optional "skip_table": Init without the camera's table height check
-            skip = cmd.get("skip_table", False)
-            if not isinstance(skip, bool):
-                return Decision(False, "init", {}, f"skip_table: true or false, not {skip!r}")
-            return Decision(True, "init", {"skip_table": skip})
+        if name == "init":      # optional "skip_table" (no camera table check) and "skip_servos" (the arm only)
+            args = {k: cmd.get(k, False) for k in ("skip_table", "skip_servos")}
+            for k, v in args.items():
+                if not isinstance(v, bool):
+                    return Decision(False, "init", {}, f"{k}: true or false, not {v!r}")
+            return Decision(True, "init", args)
+        if name == "servo":
+            return self._servo(cmd)
+        if name == "preset_save":
+            if mode != "REAL":
+                return Decision(False, "preset_save", {}, "preset: not in SIM (it is the real robot's)")
+            return Decision(True, "preset_save")
         if name in STARTS:
             camera = cmd.get("camera")
             if "camera" in cmd and not isinstance(camera, bool):
@@ -77,6 +87,19 @@ class CommandGate:
         if name == "joint":
             return self._joint(cmd)
         return self._grasp(cmd, mode, client_id)
+
+    def _servo(self, cmd):
+        if self.cal is None:
+            return Decision(False, "servo", {}, "no servo table")
+        i, zero = cmd.get("id"), _number(cmd.get("zero"), math.inf)
+        if isinstance(i, bool) or not isinstance(i, int) or i not in self.cal.zeros:
+            return Decision(False, "servo", {}, f"no servo {i!r}")
+        if zero is None:
+            return Decision(False, "servo", {}, "zero: a finite number")
+        why = self.cal.problem(i, zero)
+        if why:
+            return Decision(False, "servo", {}, why)
+        return Decision(True, "servo", {"id": i, "zero": zero})
 
     def _joint(self, cmd):
         if self.table is None:

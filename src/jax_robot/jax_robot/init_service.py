@@ -2,7 +2,7 @@
 
 Order: CAN status -> AK45 feedback window (healthy, still) -> table height (camera depth + TF) ->
 presets (kept if the motor did not reboot, else measured) -> device nodes connected to can_node ->
-set_preset x3 -> /can/arm -> AK45 hold at the current pose -> servos to the start pose (0 rad).
+set_preset x3 -> /can/arm -> AK45 hold at the current pose -> servos to the start pose (0 rad; not with skip_servos).
 Nothing changes if a check before arming fails; a failure after arming triggers /can/estop.
 Idle, init_service subscribes to /can/status (2 Hz) and /tf_static (latched; kept from the start like the old
 TransformListener, so the camera pose is known at /init). Everything else it reads is subscribed while an /init
@@ -28,10 +28,10 @@ from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer
 
-from jax_common.joints import JointTable, ak45_joint_deg, default_table_path
+from jax_common.joints import JointTable, default_table_path
 from jax_interfaces.msg import Ak45Feedback, CommandResult
 from jax_interfaces.srv import Init, SetPreset
-from jax_robot.init_logic import Sample, analyze_window, effective_blocks, plan_presets, table_d_from_depth
+from jax_robot.init_logic import Sample, analyze_window, effective_blocks, hold_targets, plan_presets, table_d_from_depth
 
 TABLE_D_SPEC_M = 0.4725
 TABLE_D_TOL_M = 0.010
@@ -291,17 +291,21 @@ class InitService(Node):
             # 8. AK45 hold where the arm is now
             self._wait(lambda: len(self.samples) > 0, 1.0, "AK45 feedback")
             pos = self.samples[-1][1].position_deg
-            q = [math.radians(ak45_joint_deg(j, pos[k], presets[k])) for k, j in enumerate(self.ak45)]
+            q, why3 = hold_targets(self.ak45, pos, presets)
+            if q is None:
+                raise InitError(why3)
             self._command("ak45", [j.joint for j in self.ak45], q, [1, 2, 3, 4])
-            # 9. servo start pose (jumps: someone must be watching)
-            self._command("finger", self.fingers, [0.0] * len(self.fingers), [0, 1, 2, 3, 4, 5])
-            self._command("servo", self.servos, [0.0] * len(self.servos), [6, 7, 8, 9])
+            # 9. servo start pose (jumps: someone must be watching); not while calibrating, one by one from the page then
+            if not req.skip_servos:
+                self._command("finger", self.fingers, [0.0] * len(self.fingers), [0, 1, 2, 3, 4, 5])
+                self._command("servo", self.servos, [0.0] * len(self.servos), [6, 7, 8, 9])
             self.presets = {i: p for i, p in zip((1, 2, 3, 4), presets)}
             res.success = True
             res.ak45_preset_deg = list(presets)
             res.message = (f"ready: presets {[round(p, 2) for p in presets]} deg "
                            f"(measured motors {new or 'none'}), table "
-                           + ("skipped" if req.skip_table_check else f"{res.table_d_m * 100:.1f} cm"))
+                           + ("skipped" if req.skip_table_check else f"{res.table_d_m * 100:.1f} cm")
+                           + (", servos not moved" if req.skip_servos else ""))
             self.get_logger().info(res.message)
         except Exception as e:                   # InitError, or a bug: never let it escape the service callback
             res.success = False

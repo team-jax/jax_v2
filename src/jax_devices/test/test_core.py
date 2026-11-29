@@ -87,3 +87,38 @@ def test_state_from_feedback_skips_stale():
                                             [7560.0, 0.0, 0.0, 0.0], [0.01, 0.5, 0.01, math.inf])
     assert names == [AK[0], AK[2]]
     assert abs(pos[0]) < 1e-12 and abs(vel[0] - 2 * math.pi * 10 / 60) < 1e-9
+
+
+FINGERS = list(range(6))
+
+
+def test_servo_preset_values_replace_the_zeros():
+    """set_preset with one value per servo (the calibration page); [] goes back to the given zeros / the table."""
+    c = DeviceCore(JointTable.load(TABLE), "servo", [6, 7, 8, 9])
+    c.set_preset([172.0, 90.0, 90.0, 93.5])
+    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([9], [93.5])
+    ids, deg = c.to_motor(["hand_base_to_rotation_base"], [math.radians(-170)])
+    assert ids == [6] and abs(deg[0] - 2.0) < 1e-9
+    with pytest.raises(CommandError, match="limit"):                 # -175 was reachable with zero 175
+        c.to_motor(["hand_base_to_rotation_base"], [math.radians(-174)])
+    c.set_preset([])
+    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([9], [90.0])
+
+
+@pytest.mark.parametrize("bad", [[90.0], [90.0] * 5, [181.0, 90.0, 90.0, 90.0], [math.nan, 90.0, 90.0, 90.0], [-1.0, 90.0, 90.0, 90.0]])
+def test_bad_servo_preset_changes_nothing(bad):
+    c = DeviceCore(JointTable.load(TABLE), "servo", [6, 7, 8, 9])
+    c.set_preset([])
+    with pytest.raises(ValueError):
+        c.set_preset(bad)
+    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([9], [90.0])
+
+
+def test_default_zeros_come_from_the_caller():
+    """[] = the preset file's zeros when the node has one (device_node passes them)."""
+    c = DeviceCore(JointTable.load(TABLE), "servo", [6, 7, 8, 9])
+    c.set_preset([], default={6: 170.0, 7: 90.0, 8: 91.0, 9: 90.0})
+    assert c.to_motor(["wrist_pitch_to_wrist_yaw"], [0.0]) == ([8], [91.0])
+    assert c.changed_zeros == {6, 8}                                  # vs. before (the table): for last_sent
+    c.set_preset([170.0, 90.0, 92.0, 90.0])
+    assert c.changed_zeros == {8}

@@ -29,7 +29,7 @@ def fake_run(table):
 
 def test_can_info_parses_ip_details():
     i = can_info(fake_run({"ip -details link show can0": (0, IP_UP)}))
-    assert i == {"exists": True, "up": True, "state": "ERROR-ACTIVE", "bitrate": 1000000, "sample_point": 0.875, "qlen": 1000}
+    assert i == {"exists": True, "up": True, "state": "ERROR-ACTIVE", "bitrate": 1000000, "sample_point": 0.875, "qlen": 1000, "listen_only": False}
     i = can_info(fake_run({"ip -details link show can0": (0, IP_DOWN)}))
     assert i["exists"] and not i["up"] and i["state"] == "STOPPED" and i["bitrate"] is None and i["qlen"] == 10
     assert can_info(fake_run({}))["exists"] is False
@@ -252,3 +252,23 @@ def test_stop_signals_the_launch_once_not_its_nodes(tmp_path):
     ok, msg = s.stop()
     assert ok and "SIGINT" in msg, msg
     assert child.read_text() == "1"                               # one SIGINT, from the "launch"
+
+
+def test_can_info_listen_only_and_up_clears_it():
+    """can0 left in listen-only (a first look at the real bus) would look up while nothing can be sent."""
+    from jax_web import stack as st
+    text = ("5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 16 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1000\n"
+            "    can <LISTEN-ONLY> state ERROR-ACTIVE restart-ms 0\n      bitrate 1000000 sample-point 0.750\n")
+
+    class R:
+        returncode, stdout = 0, text
+    assert st.can_info(lambda *a, **k: R())["listen_only"] is True
+    assert "listen-only off" in st.CAN_UP_SH
+    seen = []
+
+    def run(argv, **k):
+        seen.append(argv)
+        return R()
+    ok, msg = st.can_up(run)                                          # up, but listen-only: it must be taken down first
+    sh = [a[-1] for a in seen if a[0] in ("sudo", "pkexec")][0]
+    assert ok and "down" in sh and "listen-only off" in sh

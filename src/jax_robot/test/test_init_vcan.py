@@ -205,6 +205,32 @@ def test_skip_table_check(stack, ros):
     assert r.success and math.isnan(r.table_d_m), r.message
 
 
+def test_skip_servos_arms_and_holds_the_arm_without_one_servo_frame(stack, ros):
+    """skip_servos (servo calibration): the arm gets its hold, no servo (0x005) frame goes out; the normal /init after it
+    sends all ten."""
+    import can
+    bus = can.Bus(interface="socketcan", channel=IFACE, can_filters=[{"can_id": 5, "can_mask": 0x7FF, "extended": False}])
+
+    def servo_frames(sec):
+        out, end = [], time.monotonic() + sec
+        while time.monotonic() < end:
+            m = bus.recv(0.1)
+            if m is not None:
+                out.append(m.data[0])
+        return out
+    try:
+        r = ros.call(Init, "/init", Init.Request(skip_table_check=True, skip_servos=True))
+        assert r.success and "servos not moved" in r.message, r.message
+        assert servo_frames(1.0) == []
+        assert can_armed(ros) and all(ros.msgs["feedback"][-1].commandable)
+        assert all(abs(ros.truth_deg(j)) < 1.0 for j in AK)
+        wait_still(ros)
+        assert init(ros, skip=True).success
+        assert sorted(set(servo_frames(1.0))) == list(range(10))
+    finally:
+        bus.shutdown()
+
+
 DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
 INFO_TOPIC = "/camera/camera/color/camera_info"
 IDLE_TOPICS = ["/can/status", "/tf_static"]

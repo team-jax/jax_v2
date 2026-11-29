@@ -17,7 +17,11 @@ const NODE_NAMES = {
 
 // Init for both pages: the table height check can be skipped (camera mount not set yet: "table not seen")
 const skipTable = () => !!($('skip-table') && $('skip-table').checked);
-export const initCmd = () => ({ cmd: 'init', skip_table: skipTable() });
+// arm only (servo calibration). On the real robot it is on until the user says otherwise: a plain Init sends all ten
+// servos at once to zeros that are not all confirmed. In the simulator there is nothing to calibrate.
+let servosTouched = false;
+const skipServos = () => !!($('skip-servos') && $('skip-servos').checked);
+export const initCmd = () => ({ cmd: 'init', skip_table: skipTable(), skip_servos: skipServos() });
 
 // the control page's 3D view: made the first time the page is shown (a second WebGL view costs only when used)
 export function showCtl() {
@@ -65,13 +69,28 @@ export async function initCtl(sendFn, stateFn) {
     if (confirm(stopWarning() + '\n\n끈 뒤 바로 다시 켭니다 (그 뒤 Init 다시).')) send({ cmd: 'stack_restart', camera: camera() });
   });
   $('init2').addEventListener('click', () => {
-    if (confirm('Init: 팔이 늘어뜨린 자세(모든 관절 0°)인가요?\n서보가 시작 자세로 한 번에 점프합니다 — 손을 치우고, 한 사람은 STOP 준비.'
+    if (confirm('Init: 팔이 늘어뜨린 자세(모든 관절 0°)인가요?\n' + (skipServos() ? '팔에만 힘이 들어갑니다 (서보는 움직이지 않음).'
+      : '서보가 시작 자세로 한 번에 점프합니다 — 손을 치우고, 한 사람은 STOP 준비.')
       + (skipTable() ? '\n\n(책상 높이 확인 건너뜀)' : '')))
       send(initCmd());
   });
   try { $('skip-table').checked = sessionStorage.getItem('jax-skip-table') === '1'; } catch (e) { /* no storage */ }
   $('skip-table').addEventListener('change', () => {
     try { sessionStorage.setItem('jax-skip-table', $('skip-table').checked ? '1' : '0'); } catch (e) { /* no storage */ }
+  });
+  $('skip-servos').addEventListener('change', () => { servosTouched = true; });
+  $('cal-save').addEventListener('click', () => {
+    const c = (getState() || {}).servo_cal;
+    if (c && confirm(`영점 10개를 ${c.file || 'preset.json'} 에 저장합니다 (다음 Init 부터 적용, 이전 파일은 .bak).`)) send({ cmd: 'preset_save' });
+  });
+  $('cal').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const c = (getState() || {}).servo_cal, id = +b.dataset.id, r = c && c.rows.find((x) => x.id === id);
+    if (!r) return;
+    const step = +b.dataset.step, zero = Math.round((r.zero + step) * 10) / 10;
+    if (!step && !confirm(`서보 ${id} (${calName(id)}) 에 힘을 넣습니다.\n위치를 알 수 없어 ${r.zero}° 로 최고 속도로 갑니다. 손을 치웠나요?`)) return;
+    send({ cmd: 'servo', id, zero });
   });
   $('sync').addEventListener('click', () => {
     const cur = current(getState());
@@ -99,7 +118,7 @@ function buildJoints() {
       const el = document.createElement('div');
       el.className = 'jrow';
       const v = Math.min(Math.max(0, r.lo), r.hi);
-      el.innerHTML = `<span class="nm"><b>${esc(r.name)}</b><small>${esc(r.joint)}</small></span>
+      el.innerHTML = `<span class="nm"><b>${r.kind === 'servo' ? `${r.id} · ${esc(calName(r.id))}` : esc(r.name)}</b><small>${r.kind === 'servo' ? esc(r.name) + ' · ' : ''}${esc(r.joint)}</small></span>
         <input type="range" min="${r.lo}" max="${r.hi}" step="0.5" value="${v}">
         <input type="number" min="${r.lo}" max="${r.hi}" step="0.5" value="${v}">
         <span class="now">—</span><button>보내기</button>`;
@@ -119,19 +138,56 @@ function buildJoints() {
   }
 }
 
+// ---- servo calibration
+const CAL_NAMES = ['가운데 첫', '옆 첫', '엄지 첫', '가운데 끝', '옆 끝', '엄지 끝', '엄지 회전', '손 비틀기', '손목 꺾기', '아래팔 비틀기'];
+const calName = (id) => CAL_NAMES[id] || `서보 ${id}`;
+const CAL_STEPS = [-5, -1, -0.5, 0.5, 1, 5];
+let calRows = '';
+function renderCal(s, busy) {
+  if (!servosTouched) $('skip-servos').checked = s.mode === 'REAL';
+  const c = s.servo_cal;
+  if (!c) return;
+  const key = c.rows.map((r) => r.id).join();
+  if (key !== calRows) {
+    calRows = key;
+    $('cal').innerHTML = c.rows.map((r) => `<div class="crow" data-id="${r.id}"><b>${r.id}</b><span class="nm">${esc(calName(r.id))}<small>${esc(r.name)}</small></span>
+      <button data-id="${r.id}" data-step="0" class="pw">힘 넣기</button><span class="z"></span>
+      <span class="st">${CAL_STEPS.map((d) => `<button data-id="${r.id}" data-step="${d}">${d > 0 ? '+' : '−'}${Math.abs(d)}</button>`).join('')}</span><small class="w"></small></div>`).join('');
+  }
+  const armed = !s.stale.can && s.can.armed && !s.can.estop, off = !armed || s.grasp.running || busy.has('servo');
+  for (const r of c.rows) {
+    const el = $('cal').querySelector(`.crow[data-id="${r.id}"]`), on = armed && (s.servo_deg || {})[r.joint] !== undefined;
+    el.classList.toggle('on', on);
+    el.querySelector('.pw').textContent = on ? '힘 있음 ✓' : '힘 넣기';
+    el.querySelector('.z').innerHTML = `${r.zero.toFixed(1)}°${r.zero !== r.saved ? `<small>저장 ${r.saved.toFixed(1)}°</small>` : ''}`;
+    el.querySelector('.w').textContent = r.warn;
+    el.querySelectorAll('button').forEach((b) => {
+      const z = r.zero + +b.dataset.step;
+      b.disabled = off || (+b.dataset.step !== 0 && (!on || z < 0 || z > 180));      // a trim only after it has power
+    });
+  }
+  $('cal-note').textContent = c.error ? `preset.json 을 쓸 수 없음: ${c.error}` : !armed ? "먼저 Init ('팔에만 힘' 켠 채). 서보 명령은 그 전에는 막힙니다."
+    : c.unsaved.length ? `저장 안 한 서보: ${c.unsaved.join(', ')} — Init 을 다시 하면 저장한 값으로 돌아갑니다` : `저장된 값과 같음${c.file ? ` · ${c.file}` : ' (JAX_PRESET 없음: 저장할 수 없음)'}`;
+  $('cal-note').className = 'note' + (c.error ? ' bad' : c.unsaved.length ? ' warn' : '');
+  $('cal-save').disabled = s.mode !== 'REAL' || !c.file || s.grasp.running || busy.has('preset_save');
+  $('cal-save').textContent = s.mode === 'REAL' ? 'preset.json 저장' : '저장은 실물에서만';
+  $('cal-dl').href = 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify({ format: 'jax servo preset 1',
+    saved: 'page', servo: Object.fromEntries(c.rows.map((r) => [r.id, { name: r.name, joint: r.joint, zero_deg: r.zero }])) }, null, 2));
+}
+
 const deg = (rad) => (rad * 180) / Math.PI;
 function dot(el, cls) { el.querySelector('i').className = cls; }
 
 export function renderCtl(s, busy) {
   const h = s.host || {}, c0 = h.can0, sk = h.stack;
   const shortQ = !!c0 && c0.up && (c0.qlen ?? 0) < 1000;      // up by hand with the default qlen 10: bursts drop frames
-  dot($('c-can'), !c0 ? '' : !c0.exists ? 'bad' : c0.up ? (c0.state === 'ERROR-ACTIVE' && !shortQ ? 'ok' : 'warn') : 'bad');
+  dot($('c-can'), !c0 ? '' : !c0.exists ? 'bad' : c0.up ? (c0.state === 'ERROR-ACTIVE' && !shortQ && !c0.listen_only ? 'ok' : 'warn') : 'bad');
   $('c-can-d').textContent = !c0 ? '' : !c0.exists ? '없음 (USB-CAN 어댑터?)'
-    : `${c0.up ? 'UP' : 'DOWN'} · ${c0.state || '?'} · ${c0.bitrate ? c0.bitrate / 1000 + ' kbit/s' : '—'} · txqueuelen ${c0.qlen ?? '?'}`;
+    : `${c0.up ? 'UP' : 'DOWN'}${c0.listen_only ? ' · 듣기 전용 (명령이 안 나감)' : ''} · ${c0.state || '?'} · ${c0.bitrate ? c0.bitrate / 1000 + ' kbit/s' : '—'} · txqueuelen ${c0.qlen ?? '?'}`;
   // a step already done reads as done (2026-11-29: the dimmed "can0 올리기" / blue "스택 켜기" still looked like the
   // next thing to press while can0 was up and the stack running)
-  const canDone = !!c0 && c0.up && !shortQ;
-  $('can-up').textContent = shortQ ? 'txqueuelen 1000 으로' : canDone ? 'can0 켜짐 ✓' : 'can0 올리기';
+  const canDone = !!c0 && c0.up && !shortQ && !c0.listen_only;
+  $('can-up').textContent = c0 && c0.up && c0.listen_only ? '듣기 전용 풀기' : shortQ ? 'txqueuelen 1000 으로' : canDone ? 'can0 켜짐 ✓' : 'can0 올리기';
   $('can-up').classList.toggle('done', canDone);
   $('can-up').disabled = !c0 || !c0.exists || canDone || busy.has('can_up');
   const state = sk ? sk.state : 'none';
@@ -160,6 +216,7 @@ export function renderCtl(s, busy) {
   const log = sk && sk.log ? sk.log.join('\n') : '';
   if (log !== lastLog) { const pre = $('stack-log'); pre.textContent = log; pre.scrollTop = pre.scrollHeight; lastLog = log; }
 
+  renderCal(s, busy);
   const armed = !s.stale.can && s.can.armed && !s.can.estop;
   const mark = $('init2-mark');
   mark.textContent = busy.has('init') ? '…' : s.can.estop && !s.stale.can ? 'STOP' : armed ? '✓ armed' : '';

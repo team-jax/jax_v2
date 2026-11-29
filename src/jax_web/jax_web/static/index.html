@@ -71,11 +71,18 @@
   <div class="card">
     <h3>준비</h3>
     <button class="b" id="init2">Init <em id="init2-mark"></em></button>
+    <label class="opt"><input type="checkbox" id="skip-servos"><span><b>팔에만 힘 (서보는 움직이지 않음)</b> — 서보는 아래 '서보 보정'에서 하나씩. 켜진 채로는 잡기가 거부됩니다</span></label>
     <label class="opt"><input type="checkbox" id="skip-table"> 책상 높이 확인 건너뛰기 — 카메라 장착 위치(JAX_XACRO_ARGS)를 아직 안 정해 "table not seen" 이 날 때. 관제 탭 Init 에도 적용</label>
     <p class="note">팔을 늘어뜨린 자세(모든 관절 0°)로 두고 누릅니다. AK45 프리셋을 재고 arm 한 뒤 서보가 시작 자세로 <b>한 번에 점프</b>합니다. Init 전에는 모터 명령이 can_node 에서 막힙니다.</p>
     <p class="note">STOP = <code>/can/estop</code>: 새 명령을 막고 마지막 자세를 유지합니다(풀기: Init). 스택을 끄면 AK45 힘이 풀려 <b>팔이 떨어집니다</b>.</p>
     <h3>AK45</h3>
     <table class="tbl"><thead><tr><th>모터</th><th>상태</th><th>위치</th><th>전류</th><th>온도</th><th>명령</th></tr></thead><tbody id="fb"></tbody></table>
+  </div>
+  <div class="card calc">
+    <h3>서보 보정 <small>팔에만 힘 Init → 서보를 하나씩 켜고 조금씩 맞춤 → 저장 (한 번에 최대 5°)</small></h3>
+    <p class="note" id="cal-note"></p>
+    <div id="cal"></div>
+    <div class="three"><button class="b go" id="cal-save">preset.json 저장</button><a id="cal-dl" download="preset.json">내려받기</a></div>
   </div>
   <div class="card wide">
     <h3>모터 수동 제어 <small>로봇 관절 각도 °, 한계 밖은 거부 · 처음엔 ±2–5° 만</small></h3>

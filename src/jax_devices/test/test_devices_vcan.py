@@ -316,3 +316,29 @@ def test_pressure_order_param(ros):
             assert np.allclose(got.force_n, [adc10_to_force_n(byte_to_adc10(raw[i])) for i in want_idx], rtol=1e-5)
         finally:
             stop(p)
+
+
+W_PITCH, W_YAW = "under_arm_to_wrist_pitch", "wrist_pitch_to_wrist_yaw"
+
+
+def test_servo_zero_change_moves_only_that_servo_and_keeps_the_others_known(stack, ros):
+    """The calibration page: set_preset with one value per servo, then joint 0. The other servos' last sent values stay
+    in /servo/state (robot_service needs all of them); the changed one is unknown until it is commanded again."""
+    arm(ros)
+    assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[])).success
+    names = ["hand_base_to_rotation_base", "wrist_yaw_to_hand_base", W_YAW, W_PITCH]
+    assert ros.command("servo", names, [0.0] * 4).accepted
+    bus = can.Bus(interface="socketcan", channel=IFACE, can_filters=[{"can_id": 5, "can_mask": 0x7FF, "extended": False}])
+    try:
+        assert ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[175.0, 90.0, 90.0, 93.5])).success
+        assert not ros.call(SetPreset, "/servo/set_preset", SetPreset.Request(preset_deg=[175.0, 90.0])).success
+        ros.msgs["/servo/state"].clear()
+        assert ros.command("servo", [W_YAW], [0.0]).accepted
+        assert ros.wait(lambda: len(ros.msgs["/servo/state"]) > 0, 2.0)
+        assert W_PITCH not in ros.msgs["/servo/state"][-1].name and names[0] in ros.msgs["/servo/state"][-1].name
+        assert ros.command("servo", [W_PITCH], [0.0]).accepted
+        seen = [bytes(m.data) for m in iter(lambda: bus.recv(0.3), None)]
+        assert bytes([9, 935 >> 8, 935 & 0xFF]) in seen and all(d[0] in (8, 9) for d in seen), seen
+        assert ros.wait(lambda: set(names) == set(ros.msgs["/servo/state"][-1].name), 2.0)
+    finally:
+        bus.shutdown()

@@ -150,3 +150,17 @@ body.ctlv main { display:none; } body.ctlv .ctl { display:grid; }
 /* a finished step (can0 up, stack running) reads as done, not as a button to press (2026-11-29) */
 .card button.b.done:disabled, button.b.done:disabled { opacity:1; background:transparent; border:1px solid var(--line);
   color:var(--ok); font-weight:600; font-size:15px; }
+
+/* servo calibration: one row across the page, the servos in two columns (one on a narrow page); nothing may be cut off */
+.card.calc { grid-column:1 / -1; }
+#cal { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 560px), 1fr)); column-gap:28px; }
+.crow { display:grid; grid-template-columns:20px minmax(90px,1fr) 84px 64px auto; gap:8px; align-items:center; padding:5px 0; border-top:1px solid var(--line); min-width:0; }
+.crow .nm { min-width:0; } .crow .nm small { display:block; color:var(--dim); font-size:10.5px; }
+.crow .z { font-variant-numeric:tabular-nums; font-size:13px; } .crow .z small { display:block; color:var(--warn); font-size:10.5px; }
+.crow button { border:1px solid #2e333a; border-radius:8px; background:#20242a; color:var(--text); font:inherit; font-size:13px; padding:8px 0; min-width:40px; cursor:pointer; touch-action:manipulation; }
+.crow button:disabled { opacity:.35; cursor:default; } .crow .pw { font-weight:700; } .crow.on .pw { color:var(--ok); }
+.crow .st { display:flex; gap:4px; } .crow .w { grid-column:2 / -1; color:var(--warn); } .crow .w:empty { display:none; }
+.note.bad { color:var(--bad); } .note.warn { color:var(--warn); }
+#cal-dl { align-self:center; text-align:center; color:var(--dim); font-size:14px; text-decoration:none; border:1px solid var(--line); border-radius:12px; padding:12px; }
+.jrow .nm { min-width:0; overflow:hidden; } .jrow .nm small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (max-width:700px) { .crow { grid-template-columns:20px 1fr 84px 64px; } .crow .st { grid-column:1 / -1; } .crow .st button { flex:1; } }

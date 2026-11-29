@@ -20,7 +20,7 @@ import time
 
 CAN_IF = "can0"
 TXQUEUELEN = 1000
-CAN_UP_SH = f"ip link set {CAN_IF} type can bitrate 1000000 && ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
+CAN_UP_SH = f"ip link set {CAN_IF} type can bitrate 1000000 listen-only off && ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
 QLEN_SH = f"ip link set {CAN_IF} txqueuelen {TXQUEUELEN}"
 STACK_EXES = ("can_node", "init_service", "robot_service")      # a running stack has these
 STACK_NODES = ("can_node", "robot_state_publisher", "realsense2_camera_node", "vision_node", "ak45_node",
@@ -37,7 +37,8 @@ def can_info(run=subprocess.run):
     except (OSError, subprocess.SubprocessError):
         r = None
     if r is None or r.returncode != 0 or not r.stdout:
-        return {"exists": False, "up": False, "state": None, "bitrate": None, "sample_point": None, "qlen": None}
+        return {"exists": False, "up": False, "state": None, "bitrate": None, "sample_point": None, "qlen": None,
+                "listen_only": False}
     t = r.stdout
     first = t.splitlines()[0]
     flags = re.search(r"<([^>]*)>", first)
@@ -45,7 +46,8 @@ def can_info(run=subprocess.run):
     sp, ql = re.search(r"sample-point ([0-9.]+)", t), re.search(r"qlen (\d+)", first)
     return {"exists": True, "up": bool(flags) and "UP" in flags.group(1).split(","),
             "state": st.group(1) if st else None, "bitrate": int(br.group(1)) if br else None,
-            "sample_point": float(sp.group(1)) if sp else None, "qlen": int(ql.group(1)) if ql else None}
+            "sample_point": float(sp.group(1)) if sp else None, "qlen": int(ql.group(1)) if ql else None,
+            "listen_only": bool(re.search(r"can <[^>]*LISTEN-ONLY", t))}
 
 
 def can_up(run=subprocess.run):
@@ -53,13 +55,16 @@ def can_up(run=subprocess.run):
     info = can_info(run)
     if not info["exists"]:
         return False, f"{CAN_IF} not found (USB-CAN adapter plugged in?)"
-    if info["up"] and (info["qlen"] or 0) >= TXQUEUELEN:
+    if info["up"] and (info["qlen"] or 0) >= TXQUEUELEN and not info["listen_only"]:
         return True, f"{CAN_IF} already up"
-    if info["up"]:                     # up by hand with the default qlen 10: bursts drop frames (bitrate is fixed while up)
+    if info["up"] and info["listen_only"]:      # a first look at the bus: nothing can be sent, so down is safe
+        sh, done = f"ip link set {CAN_IF} down && {CAN_UP_SH}", f"{CAN_IF} up (listen-only off)"
+        hint = f"sudo sh -c '{sh}'"
+    elif info["up"]:                   # up by hand with the default qlen 10: bursts drop frames (bitrate is fixed while up)
         sh, done, hint = QLEN_SH, f"{CAN_IF} txqueuelen {TXQUEUELEN}", f"sudo {QLEN_SH}"
     else:
         sh, done = CAN_UP_SH, f"{CAN_IF} up"
-        hint = f"sudo ip link set {CAN_IF} type can bitrate 1000000 && sudo ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
+        hint = f"sudo ip link set {CAN_IF} type can bitrate 1000000 listen-only off && sudo ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
     for argv, how in ((["sudo", "-n", "sh", "-c", sh], "sudo -n"),
                       (["pkexec", "sh", "-c", sh], "pkexec")):
         try:

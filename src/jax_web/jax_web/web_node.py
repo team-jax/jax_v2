@@ -45,14 +45,16 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker
 
+from jax_common import preset
 from jax_common.joints import JointTable, default_table_path
 from jax_common.xacro_args import ENV as XACRO_ENV
 from jax_interfaces.action import Grasp
 from jax_interfaces.msg import Ak45Feedback, CommandResult, CubeState, Pressure, PressureRaw
-from jax_interfaces.srv import Init, SimReset
+from jax_interfaces.srv import Init, SetPreset, SimReset
 from jax_robot.grasp_logic import base_to_doc, doc_to_base
 from jax_web import stack as stack_mod
 from jax_web.reach import Reach
+from jax_web.servo_cal import ServoCal
 from jax_web.commands import CONTROL, CommandGate
 from jax_web.state import STALE_S, StateModel
 from jax_web.urdf import build_urdf, mesh_path, parse_xacro_args
@@ -220,7 +222,11 @@ class WebNode(Node):
 
         # asyncio side (loop thread only)
         self.loop = None
-        self.gate = CommandGate(joint_table=table)
+        self.cal = ServoCal(table, str(self.declare_parameter("preset_file", os.environ.get(preset.ENV, "")).value))
+        if self.cal.error:
+            self.get_logger().error(f"servo preset: {self.cal.error}")
+        self.gate = CommandGate(joint_table=table, servo_cal=self.cal)
+        self.set_preset = {dev: self.create_client(SetPreset, f"/{dev}/set_preset") for dev in ("finger", "servo")}
         self.joint_rows = [{"joint": j.joint, "name": j.name, "kind": j.kind, "id": j.id,
                             "dev": "ak45" if j.kind == "ak45" else "finger" if j.id < 6 else "servo",
                             "lo": j.limit_deg[0], "hi": j.limit_deg[1]} for j in table.joints]
@@ -382,6 +388,22 @@ class WebNode(Node):
         pub.publish(m)
         return True, f"{args['joint']} -> {math.degrees(args['rad']):.1f} deg sent (see command results)"
 
+    async def _servo(self, args):
+        """One servo to joint 0 with this zero: the device node gets the whole zero vector, then the joint command."""
+        with self.lock:
+            snap = self.state.snapshot(time.monotonic())
+        if snap["stale"]["can"] or not snap["can"]["armed"] or snap["can"]["estop"]:
+            return False, "not armed: Init first (a servo command would be refused)"
+        i, zero = args["id"], args["zero"]
+        dev, zeros = self.cal.device(i, zero)
+        ok, msg = await self._call(self.set_preset[dev], SetPreset.Request(preset_deg=zeros), REACH_S)
+        if not ok:
+            return False, msg
+        self.cal.set(i, zero)
+        j = self.cal.joint(i)
+        ok, msg = self._send_joint({"dev": dev, "joint": j.joint, "rad": 0.0})
+        return ok, f"servo {i} ({j.name}) -> {zero:g} deg" if ok else msg
+
     @staticmethod
     def _stack_cmd(camera):
         return ["ros2", "launch", "jax_bringup", "robot.launch.py", f"camera:={'true' if camera else 'false'}"]
@@ -425,8 +447,15 @@ class WebNode(Node):
                     ok, msg = await self._call(self.reset, SimReset.Request(random_cube=True, seed=-1),
                                                REPLY_S["reset"])
                 elif d.action == "init":
-                    ok, msg = await self._call(self.init, Init.Request(skip_table_check=d.args["skip_table"]),
+                    ok, msg = await self._call(self.init, Init.Request(skip_table_check=d.args["skip_table"],
+                                                                       skip_servos=d.args["skip_servos"]),
                                                REPLY_S["init"])
+                    if ok:                     # /init puts the preset file's zeros into the device nodes
+                        self.cal.reload()
+                elif d.action == "servo":
+                    ok, msg = await self._servo(d.args)
+                elif d.action == "preset_save":
+                    ok, msg = self.cal.save()
                 elif d.action == "joint":
                     ok, msg = self._send_joint(d.args)
                 elif d.action == "grasp":
@@ -444,7 +473,7 @@ class WebNode(Node):
         while not self.stopping:
             with self.lock:
                 snap = self.state.snapshot(time.monotonic())
-            self._broadcast(dict(snap, type="state"))
+            self._broadcast(dict(snap, servo_cal=self.cal.snapshot(), type="state"))
             await asyncio.sleep(1.0 / STATE_HZ)
 
     async def _cancel_loop(self):

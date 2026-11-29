@@ -2,13 +2,13 @@
 
 docs/ARCHITECTURE.md §3:  m = p + sign*q (deg),  q = sign*(m - p)
 - AK45: p = power-on position measured by init_service (set_preset with 4 values)
-- servo: p = joints.yaml zero_deg (set_preset with an empty list)
+- servo: p = the zero: joints.yaml zero_deg or the preset file's (set_preset with an empty list), or the values given
 Any bad entry rejects the whole command; nothing is clamped.
 """
 import math
 from typing import Sequence
 
-from jax_common.joints import JointTable
+from jax_common.joints import JointTable, with_zero
 
 AK45_MAX_ABS_DEG = 360.0
 SERVO_MIN_DEG, SERVO_MAX_DEG = 0.0, 180.0
@@ -26,25 +26,38 @@ class DeviceCore:
         if kind not in ("ak45", "servo"):
             raise ValueError(f"kind must be ak45 or servo, got {kind!r}")
         self.kind = kind
-        self.joints = tuple(table.by_motor(kind, i) for i in ids)
-        self._by_name = {j.joint: j for j in self.joints}
-        self._by_id = {j.id: j for j in self.joints}
+        self._table_joints = tuple(table.by_motor(kind, i) for i in ids)
+        self._set_joints(self._table_joints)
         self._preset = None
+        self.changed_zeros = set()          # servo ids whose zero the last set_preset changed
 
     @property
     def has_preset(self) -> bool:
         return self._preset is not None
 
-    def set_preset(self, preset_deg: Sequence[float]) -> None:
+    def set_preset(self, preset_deg: Sequence[float], default=None) -> None:
+        """ak45: one power-on position per motor. servo: one zero per servo, or [] = default {id: zero_deg} (the preset
+        file), else joints.yaml. A bad value changes nothing."""
         preset_deg = list(preset_deg)
         if self.kind == "ak45":
             if len(preset_deg) != len(self.joints) or not all(math.isfinite(v) for v in preset_deg):
                 raise ValueError(f"ak45 preset needs {len(self.joints)} finite values, got {preset_deg}")
             self._preset = {j.id: float(v) for j, v in zip(self.joints, preset_deg)}
         else:
-            if preset_deg:
-                raise ValueError("servo preset comes from joints.yaml zero_deg; send an empty list")
-            self._preset = {j.id: j.zero_deg for j in self.joints}
+            if preset_deg and len(preset_deg) != len(self.joints):
+                raise ValueError(f"servo preset needs {len(self.joints)} values or none, got {preset_deg}")
+            zeros = (dict(zip((j.id for j in self.joints), preset_deg)) if preset_deg else
+                     {j.id: (default or {}).get(j.id, j.zero_deg) for j in self._table_joints})
+            joints = tuple(with_zero(j, float(zeros[j.id])) for j in self._table_joints)
+            old = self._preset or {j.id: j.zero_deg for j in self._table_joints}
+            self.changed_zeros = {i for i, z in zeros.items() if float(z) != old[i]}
+            self._set_joints(joints)
+            self._preset = {j.id: j.zero_deg for j in joints}
+
+    def _set_joints(self, joints):
+        self.joints = tuple(joints)
+        self._by_name = {j.joint: j for j in self.joints}
+        self._by_id = {j.id: j for j in self.joints}
 
     def to_motor(self, names: Sequence[str], positions_rad: Sequence[float]):
         if self._preset is None:
