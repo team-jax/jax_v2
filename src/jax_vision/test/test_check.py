@@ -237,6 +237,20 @@ def test_the_nodes_own_words(frame):
     assert d.status == INFO and said[0] in d.detail and "saw none" not in d.detail
 
 
+def test_the_report_says_where_the_frames_came_from(frame):
+    """A run without a device, or on the simulator, is never labelled as the camera."""
+    import json
+    from jax_vision.camera_check import report
+    cfg = Config()
+
+    def source(c):
+        r = report(c, cfg, check.evaluate(c, cfg), *check.correction(c, cfg))
+        return json.loads(json.dumps(r))["source"]
+    assert source(good(frame)) == "camera Intel_RealSense_D415 serial 1"
+    assert source(good(frame, simulator=True, device=None)) == "simulator"
+    assert source(good(frame, device=None)).startswith("no camera") and source(Collected(10.0)).startswith("no camera")
+
+
 def test_nothing_arrived():
     c = Collected(10.0, device_why="no answer from /camera/camera/device_info: rs-enumerate-devices: No device detected.")
     s = status(c)

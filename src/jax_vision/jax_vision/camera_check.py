@@ -271,7 +271,8 @@ def report(c: check.Collected, cfg: check.Config, items, line, note) -> dict:
     located = [m.centre_m for m in found if m.centre_m is not None]
     s = check.summarize_tilt(c, cfg)
     return {
-        "source": "simulator" if c.simulator else "driver",
+        "source": "simulator" if c.simulator else "no camera (the driver did not answer)" if c.device is None
+        else f"camera {c.device.get('name')} serial {c.device.get('serial')}",
         "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "duration_s": c.duration, "exit_code": check.exit_code(items),
         "items": [vars(i) for i in items],
         "device": c.device, "opened_profiles": c.profiles,
