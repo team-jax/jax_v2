@@ -19,7 +19,8 @@ def test_effective_limits_intersect_servo_range():
     t = JointTable.load(TABLE)
     assert t.by_motor("servo", 7).limit_deg == (-90.0, 90.0)   # URDF +-120 cut to servo 0-180
     assert t.by_motor("servo", 6).limit_deg == (-175.0, 0.0)   # zero 175
-    assert t.by_motor("servo", 1).limit_deg == (0.0, 90.0)
+    assert t.by_motor("servo", 3).limit_deg == (0.0, 90.0)     # servo 3-5 = 끝 마디(실물 배선 2026-11-28)
+    assert t.by_motor("servo", 1).limit_deg == (-90.0, 90.0)   # servo 1 = 옆 첫 마디
     assert t.by_motor("ak45", 3).limit_deg == (-90.0, 240.0)
 
 
