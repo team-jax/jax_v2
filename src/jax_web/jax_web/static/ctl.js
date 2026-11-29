@@ -139,7 +139,7 @@ function buildJoints() {
 }
 
 // ---- servo calibration
-const CAL_NAMES = ['가운데 첫', '옆 첫', '엄지 첫', '가운데 끝', '옆 끝', '엄지 끝', '엄지 회전', '손 비틀기', '손목 꺾기', '아래팔 비틀기'];
+const CAL_NAMES = ['가운데 첫', '옆 첫', '엄지 첫', '가운데 끝', '옆 끝', '엄지 끝', '엄지 회전', 'W_X', 'W_YAW', '손목 위아래'];
 const calName = (id) => CAL_NAMES[id] || `서보 ${id}`;
 const CAL_STEPS = [-5, -1, -0.5, 0.5, 1, 5];
 let calRows = '';
