@@ -65,7 +65,7 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
 - 비상정지 `/can/estop`: 새 목표를 모두 막고 마지막 AK45 목표 재송신(유지). Brake 0A(힘 풀기)는 쓰지 않는다. 풀려면 `/init`.
 - init(프리셋 + arm) 전에는 AK45 위치 명령이 나가지 않는다(can_node `DISARMED`).
 - 범위 밖 명령은 자르지 않고 거부: 로봇 각도는 장치 노드, 모터 각도는 can_node(AK45 ±360°, 서보 0–180°).
-- 시간 제한: 명령 결과 0.5 s, 압력 0.5 s, `/vision/cube` 0.5 s(못 봄), AK45 추종 |측정 − 목표| > 10°가 0.5 s, raise·settle·push에서 큐브 못 봄 120스텝(2 s), 쥐기 10 s 안에 4 cm 0.5 s 들기, 복귀 5 s. 모터 목표 변화 ≤ 1 rad/s.
+- 시간 제한: 명령 결과 0.5 s, 압력 1.2 s(2026-11-28, ARCHITECTURE §9 #18), `/vision/cube` 0.5 s(못 봄), AK45 추종 |측정 − 목표| > 10°가 0.5 s, raise·settle·push에서 큐브 못 봄 120스텝(2 s), 쥐기 10 s 안에 4 cm 0.5 s 들기, 복귀 5 s. 모터 목표 변화 ≤ 1 rad/s.
 - 시작 조건: armed, estop 아님, 14관절이 0에서 3° 이내(늘어뜨린 자세), 0.5 s 이내 상태·압력·큐브, 큐브가 `reach_mask_v65` 안.
 
 ## 3. 결정과 이유
@@ -157,6 +157,7 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 1. **배선 순서**: `ros2 topic echo /can/pressure_raw jax_interfaces/msg/PressureRaw`를 보면서 모델 패드 순서(손가락 1·2·엄지 첫 마디, 그다음 끝 마디; `Pressure.msg`)대로 하나씩 누른다. 패드 k를 눌렀을 때 오른 바이트 위치가 j면 `pressure_order[k] = j`. finger_node 파라미터로 넣는다(`--ros-args -p pressure_order:="[...]"`, 런치에서는 `parameters`).
 2. **보정**: 패드마다 아는 무게(예: 50, 100, 200, 500 g)를 올리고 바이트를 기록 → `/finger/pressure`의 `force_n`(지금은 RA12P 데이터시트 역함수)과 비교. 쥠 판정은 0.3 N, 닫기 힘 제어도 N을 쓴다. 차이가 크면 `jax_common.pressure`에 보정표를 넣는다(제어 경로라 TDD).
 3. **마찰**: 큐브(고무 감싼 것)를 패드 재질 판 위에 놓고 기울여 미끄러지는 각 θ → μ = tan θ. 모델 학습값 μ 2.0(θ ≈ 63°), PLA끼리 0.3–0.5면 빠진다(모델 README 13.8). 잰 μ로 시뮬 지도를 다시 돌려 본다(`cell_map.py`의 `CONTACTS`에 항목 추가 → `--contact`).
+- 압력 센서는 **3개(첫 마디: 바이트 0 가운데, 1 옆, 2 엄지)만** 연결. 바이트 0x48(≈0.3 N) 이상이어야 쥠 판정. 큐브 면으로 센서(Ø4.8 mm)를 덮으면 0 → Ø4 mm puck을 붙인다. **puck 붙인 뒤 μ(위 3번)를 꼭 측정한다.**
 - 펌웨어: 압력 주기는 펌웨어 10 Hz(모델 60 Hz; `FSR_PERIOD_MS` ≤ 20 권장), 브랜치 `feature/fsr-pressure-sensors`를 보드에 올렸는지 확인.
 - **합격**: 패드마다 누르면 맞는 손가락의 `/finger/pressure` 값만 오름, 0.3 N 근처에서 데이터시트와 보정 차이를 기록, θ와 μ 기록.
 
