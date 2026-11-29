@@ -178,8 +178,8 @@ def test_hold_lost_when_can_node_dies(stack, ros):
 def test_servo_command(stack, ros):
     assert ros.call("arm", Trigger.Request()).success
     ros.send(ros.servo, [9], [120.0])
-    assert ros.wait(lambda: abs(ros.joint_deg("under_arm_to_wrist_pitch") - 30.0) < 1.0, 2.0), \
-        (ros.joint_deg("under_arm_to_wrist_pitch"), ros.diag())
+    assert ros.wait(lambda: abs(ros.joint_deg("wrist_pitch_to_wrist_yaw") + 30.0) < 1.0, 2.0), \
+        (ros.joint_deg("wrist_pitch_to_wrist_yaw"), ros.diag())                 # servo 9 bends the wrist, sign -1
 
 
 def test_camera_topics(stack, ros):

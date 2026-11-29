@@ -12,7 +12,7 @@ def test_load_and_lookup():
     t = JointTable.load(TABLE)
     assert len(t.joints) == 14
     assert t.by_motor("ak45", 4).joint == "upper_arm_to_under_arm"
-    assert t.by_joint("under_arm_to_wrist_pitch").id == 9
+    assert t.by_joint("under_arm_to_wrist_pitch").id == 8 and t.by_joint("wrist_pitch_to_wrist_yaw").id == 9
 
 
 def test_effective_limits_intersect_servo_range():
@@ -27,7 +27,8 @@ def test_effective_limits_intersect_servo_range():
 def test_servo_and_ak45_conversions():
     t = JointTable.load(TABLE)
     assert servo_deg_from_joint(t.by_motor("servo", 6), -170.0) == 5.0
-    assert joint_deg_from_servo(t.by_motor("servo", 9), 120.0) == 30.0
+    assert joint_deg_from_servo(t.by_motor("servo", 8), 120.0) == 30.0
+    assert joint_deg_from_servo(t.by_motor("servo", 9), 120.0) == -30.0      # sign -1
     j = t.by_motor("ak45", 1)
     assert ak45_motor_deg(j, 10.0, 30.0) == 40.0
     assert ak45_joint_deg(j, 40.0, 30.0) == 10.0

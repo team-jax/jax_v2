@@ -96,13 +96,13 @@ def test_servo_preset_values_replace_the_zeros():
     """set_preset with one value per servo (the calibration page); [] goes back to the given zeros / the table."""
     c = DeviceCore(JointTable.load(TABLE), "servo", [6, 7, 8, 9])
     c.set_preset([172.0, 90.0, 90.0, 93.5])
-    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([9], [93.5])
+    assert c.to_motor(["wrist_pitch_to_wrist_yaw"], [0.0]) == ([9], [93.5])
     ids, deg = c.to_motor(["hand_base_to_rotation_base"], [math.radians(-170)])
     assert ids == [6] and abs(deg[0] - 2.0) < 1e-9
     with pytest.raises(CommandError, match="limit"):                 # -175 was reachable with zero 175
         c.to_motor(["hand_base_to_rotation_base"], [math.radians(-174)])
     c.set_preset([])
-    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([9], [90.0])
+    assert c.to_motor(["wrist_pitch_to_wrist_yaw"], [0.0]) == ([9], [90.0])
 
 
 @pytest.mark.parametrize("bad", [[90.0], [90.0] * 5, [181.0, 90.0, 90.0, 90.0], [math.nan, 90.0, 90.0, 90.0], [-1.0, 90.0, 90.0, 90.0]])
@@ -111,14 +111,28 @@ def test_bad_servo_preset_changes_nothing(bad):
     c.set_preset([])
     with pytest.raises(ValueError):
         c.set_preset(bad)
-    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([9], [90.0])
+    assert c.to_motor(["wrist_pitch_to_wrist_yaw"], [0.0]) == ([9], [90.0])
 
 
 def test_default_zeros_come_from_the_caller():
     """[] = the preset file's zeros when the node has one (device_node passes them)."""
     c = DeviceCore(JointTable.load(TABLE), "servo", [6, 7, 8, 9])
     c.set_preset([], default={6: 170.0, 7: 90.0, 8: 91.0, 9: 90.0})
-    assert c.to_motor(["wrist_pitch_to_wrist_yaw"], [0.0]) == ([8], [91.0])
+    assert c.to_motor(["under_arm_to_wrist_pitch"], [0.0]) == ([8], [91.0])
     assert c.changed_zeros == {6, 8}                                  # vs. before (the table): for last_sent
     c.set_preset([170.0, 90.0, 92.0, 90.0])
     assert c.changed_zeros == {8}
+
+
+def test_line_9_bends_the_wrist_and_line_8_twists_the_forearm():
+    """The real robot (user, 2026-11-29): a command to 9 moved the wrist bend; straight at 65, bent back at 90 (the model's
+    + is forward, so 9 counts down)."""
+    c = DeviceCore(JointTable.load(TABLE), "servo", [6, 7, 8, 9])
+    c.set_preset([175.0, 90.0, 90.0, 65.0])
+    assert c.to_motor(["wrist_pitch_to_wrist_yaw"], [0.0]) == ([9], [65.0])
+    ids, deg = c.to_motor(["wrist_pitch_to_wrist_yaw"], [math.radians(-25)])          # bent back
+    assert ids == [9] and abs(deg[0] - 90.0) < 1e-9
+    ids, deg = c.to_motor(["under_arm_to_wrist_pitch"], [math.radians(30)])
+    assert ids == [8] and abs(deg[0] - 120.0) < 1e-9
+    for j, lo, hi in (("wrist_pitch_to_wrist_yaw", -8.6, 55.5), ("under_arm_to_wrist_pitch", -68.6, 57.4)):
+        c.to_motor([j], [math.radians(lo)]), c.to_motor([j], [math.radians(hi)])        # what the grasp chain uses

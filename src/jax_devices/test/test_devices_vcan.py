@@ -172,7 +172,7 @@ def test_servo_and_finger(stack, ros):
     assert ros.call(SetPreset, "/finger/set_preset", SetPreset.Request(preset_deg=[])).success
     arm(ros)
     r = ros.command("servo", ["under_arm_to_wrist_pitch"], [30.0])
-    assert r.accepted and list(r.sent_id) == [9], (r.accepted, list(r.sent_id), r.reason)
+    assert r.accepted and list(r.sent_id) == [8], (r.accepted, list(r.sent_id), r.reason)
     assert ros.wait(lambda: abs(ros.deg("/sim/truth/joint_states", "under_arm_to_wrist_pitch") - 30.0) < 1.0, 2.0)
     assert ros.wait(lambda: ros.msgs["/servo/state"] and abs(ros.deg("/servo/state", "under_arm_to_wrist_pitch") - 30.0) < 0.1, 2.0)
     r = ros.command("finger", ["hand_base_to_finger_1_1"], [10.0])
@@ -276,7 +276,7 @@ def test_same_stamp_across_devices(stack, ros):
     for k in ("/servo/command_result", "/finger/command_result", "/ak45/command_result"):
         assert ros.wait(lambda: len(ros.msgs[k]) >= 1, 2.0), k
     time.sleep(0.3)
-    for k, want in (("/servo/command_result", [[9]]), ("/finger/command_result", [[0]]),
+    for k, want in (("/servo/command_result", [[8]]), ("/finger/command_result", [[0]]),
                     ("/ak45/command_result", [[4]])):
         got = [list(r.sent_id) for r in ros.msgs[k]]
         assert got == want, (k, [(list(r.sent_id), r.reason) for r in ros.msgs[k]])
@@ -318,7 +318,7 @@ def test_pressure_order_param(ros):
             stop(p)
 
 
-W_PITCH, W_YAW = "under_arm_to_wrist_pitch", "wrist_pitch_to_wrist_yaw"
+W_PITCH, W_YAW = "wrist_pitch_to_wrist_yaw", "under_arm_to_wrist_pitch"      # servos 9 and 8
 
 
 def test_servo_zero_change_moves_only_that_servo_and_keeps_the_others_known(stack, ros):
