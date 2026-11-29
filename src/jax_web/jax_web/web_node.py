@@ -159,7 +159,8 @@ class WebNode(Node):
         os.makedirs(state_dir, exist_ok=True)
         self.stack = stack_mod.StackProcess(
             ["ros2", "launch", "jax_bringup", "robot.launch.py", f"camera:={'true' if camera else 'false'}"],
-            os.path.join(state_dir, "stack.log"), os.path.join(state_dir, "stack.pid"))
+            os.path.join(state_dir, "stack.log"), os.path.join(state_dir, "stack.pid"),
+            env=stack_mod.stack_env(os.environ))      # UDP for the stack, SHM only for the camera path
         self.lock = threading.Lock()          # StateModel and the latest frame: ROS thread writes, loop reads
         self.state = StateModel([table.by_motor("ak45", i).joint for i in (1, 2, 3, 4)])
         self.frame = None                     # (counter, jpeg bytes), counter increases with each new frame

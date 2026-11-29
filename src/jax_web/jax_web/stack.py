@@ -59,6 +59,23 @@ def can_up(run=subprocess.run):
                   f"sudo ip link set {CAN_IF} txqueuelen 1000 up"
 
 
+def stack_env(environ):
+    """Environment for the stack started from the page. web_node itself runs with the Fast DDS SHM profile (it takes
+    camera frames); the stack must run on UDP (SHM stalled can_node's writes 330-400 ms, ARCHITECTURE §7.1), with
+    JAX_SHM_PROFILES_FILE for the camera driver and vision_node only. UDP profile: JAX_UDP_PROFILES_FILE, else
+    fastdds_udp.xml next to the current fastdds_shm.xml; anything else is left as it is."""
+    env = dict(environ)
+    cur = env.get("FASTRTPS_DEFAULT_PROFILES_FILE", "")
+    udp = env.get("JAX_UDP_PROFILES_FILE")
+    if not udp and os.path.basename(cur) == "fastdds_shm.xml":
+        cand = os.path.join(os.path.dirname(cur), "fastdds_udp.xml")
+        udp = cand if os.path.isfile(cand) else None
+        env.setdefault("JAX_SHM_PROFILES_FILE", cur)
+    if udp:
+        env["FASTRTPS_DEFAULT_PROFILES_FILE"] = udp
+    return env
+
+
 def _stat(pid):
     """(state letter, start time) of a process, or None."""
     try:

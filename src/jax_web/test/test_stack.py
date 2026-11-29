@@ -75,3 +75,18 @@ def test_stack_reports_an_external_stack(tmp_path):
     st = s.status()
     assert st["state"] == "external" and st["pids"] == [4242]
     assert s.start()[0] is False
+
+
+def test_stack_env_uses_the_udp_profile(tmp_path):
+    """web_node runs with the SHM profile (camera video); the stack must not: SHM stalled can_node 330-400 ms
+    (ARCHITECTURE §7.1). The UDP profile sits next to the SHM one (docker/fastdds_udp.xml)."""
+    from jax_web.stack import stack_env
+    shm, udp = tmp_path / "fastdds_shm.xml", tmp_path / "fastdds_udp.xml"
+    shm.write_text("<x/>")
+    udp.write_text("<x/>")
+    env = stack_env({"FASTRTPS_DEFAULT_PROFILES_FILE": str(shm), "A": "1"})
+    assert env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(udp) and env["A"] == "1"
+    assert env["JAX_SHM_PROFILES_FILE"] == str(shm)          # the camera driver and vision_node keep SHM
+    assert stack_env({"JAX_UDP_PROFILES_FILE": "/u.xml"})["FASTRTPS_DEFAULT_PROFILES_FILE"] == "/u.xml"
+    env = stack_env({"FASTRTPS_DEFAULT_PROFILES_FILE": str(tmp_path / "other.xml")})
+    assert env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(tmp_path / "other.xml")   # unknown: left as it is
