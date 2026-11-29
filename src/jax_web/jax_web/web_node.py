@@ -52,6 +52,7 @@ from jax_interfaces.msg import Ak45Feedback, CommandResult, CubeState, Pressure,
 from jax_interfaces.srv import Init, SimReset
 from jax_robot.grasp_logic import base_to_doc, doc_to_base
 from jax_web import stack as stack_mod
+from jax_web.reach import Reach
 from jax_web.commands import CONTROL, CommandGate
 from jax_web.state import STALE_S, StateModel
 from jax_web.urdf import build_urdf, mesh_path, parse_xacro_args
@@ -161,6 +162,11 @@ class WebNode(Node):
             self._stack_cmd(self.stack_camera),
             os.path.join(state_dir, "stack.log"), os.path.join(state_dir, "stack.pid"),
             env=stack_mod.stack_env(os.environ))      # UDP for the stack, SHM only for the camera path
+        try:                                  # manual grasp offsets the model accepts (the page checks before 잡기)
+            self.reach = Reach.load()
+        except Exception as e:                # never stop the page for this
+            self.reach = None
+            self.get_logger().warn(f"no reach mask: {e!r}")
         self.lock = threading.Lock()          # StateModel and the latest frame: ROS thread writes, loop reads
         self.state = StateModel([table.by_motor("ak45", i).joint for i in (1, 2, 3, 4)])
         self.frame = None                     # (counter, jpeg bytes), counter increases with each new frame
@@ -524,6 +530,24 @@ class WebNode(Node):
                                             "half": [float(v) for v in half]},
                                   "cube_m": 2.0 * float(CUBE_HALF)})
 
+    async def reach_grid(self, request):
+        """reach_mask_v65 for the manual panel's map (README 10)."""
+        if self.reach is None:
+            raise web.HTTPServiceUnavailable(text="no reach mask (jax_policy deploy tables)")
+        return web.json_response(self.reach.grid())
+
+    async def reachable(self, request):
+        """Would robot_service accept a manual cube at offset (dx, dy) m? The same check (Tables.reachable)."""
+        if self.reach is None:
+            raise web.HTTPServiceUnavailable(text="no reach mask (jax_policy deploy tables)")
+        try:
+            dx, dy = float(request.query["dx"]), float(request.query["dy"])
+        except (KeyError, ValueError):
+            raise web.HTTPBadRequest(text="dx and dy: numbers (m)")
+        if not (math.isfinite(dx) and math.isfinite(dy)):
+            raise web.HTTPBadRequest(text="dx and dy: finite numbers (m)")
+        return web.json_response({"dx": dx, "dy": dy, "ok": self.reach.check(dx, dy)})
+
     async def joints(self, request):
         """The joint table for the control page's manual sliders (effective limits, robot degrees)."""
         return web.json_response({"joints": self.joint_rows})
@@ -601,6 +625,8 @@ class WebNode(Node):
         app.router.add_get("/robot.urdf", self.robot_urdf)
         app.router.add_get("/scene.json", self.scene)
         app.router.add_get("/joints.json", self.joints)
+        app.router.add_get("/reach.json", self.reach_grid)
+        app.router.add_get("/reachable", self.reachable)
         app.router.add_get("/meshes/{pkg}/{path:.+}", self.mesh)
         app.router.add_get("/video.mjpg", self.video)
         app.router.add_get("/ws", self.websocket)

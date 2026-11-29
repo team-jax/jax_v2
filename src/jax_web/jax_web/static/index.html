@@ -44,6 +44,8 @@
       <label>dx<input id="dx" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>dy<input id="dy" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>yaw<input id="yaw" type="number" inputmode="decimal" step="1" min="-45" max="45" value="0"></label>
+      <div class="reach"><canvas id="reach-map" width="155" height="65"></canvas>
+        <span id="reach-ok">모델 학습 범위 (초록): dx −0.14…+0.04, dy −0.30…+0.30 m</span></div>
     </div>
     <button class="b go" id="grasp">잡기</button>
     <button class="b x" id="cancel">취소</button>

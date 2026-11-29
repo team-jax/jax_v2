@@ -128,8 +128,12 @@ export function renderCtl(s, busy) {
   dot($('c-can'), !c0 ? '' : !c0.exists ? 'bad' : c0.up ? (c0.state === 'ERROR-ACTIVE' && !shortQ ? 'ok' : 'warn') : 'bad');
   $('c-can-d').textContent = !c0 ? '' : !c0.exists ? '없음 (USB-CAN 어댑터?)'
     : `${c0.up ? 'UP' : 'DOWN'} · ${c0.state || '?'} · ${c0.bitrate ? c0.bitrate / 1000 + ' kbit/s' : '—'} · txqueuelen ${c0.qlen ?? '?'}`;
-  $('can-up').textContent = shortQ ? 'txqueuelen 1000 으로' : 'can0 올리기';
-  $('can-up').disabled = !c0 || !c0.exists || (c0.up && !shortQ) || busy.has('can_up');
+  // a step already done reads as done (2026-11-29: the dimmed "can0 올리기" / blue "스택 켜기" still looked like the
+  // next thing to press while can0 was up and the stack running)
+  const canDone = !!c0 && c0.up && !shortQ;
+  $('can-up').textContent = shortQ ? 'txqueuelen 1000 으로' : canDone ? 'can0 켜짐 ✓' : 'can0 올리기';
+  $('can-up').classList.toggle('done', canDone);
+  $('can-up').disabled = !c0 || !c0.exists || canDone || busy.has('can_up');
   const state = sk ? sk.state : 'none';
   // a launch keeps running when one node dies (can_node exits when can0 is down at start): name what is missing
   const missing = (sk && sk.missing) || [];
@@ -138,6 +142,10 @@ export function renderCtl(s, busy) {
     : state === 'stopped' ? '꺼짐' : '이 web_node 는 스택을 다루지 않음')
     + (missing.length ? ` · ${missing.join(', ')} 없음 — can0 UP 확인 후 '다시 켜기'` : '');
   const up = state === 'running' || state === 'external', stackBusy = ['stack_start', 'stack_stop', 'stack_restart'].some((c) => busy.has(c));
+  const stackDone = up && !missing.length;
+  $('stack-start').textContent = stackDone ? '스택 켜짐 ✓' : up ? '스택 켜짐 (노드 빠짐 → 다시 켜기)' : '스택 켜기';
+  $('stack-start').classList.toggle('go', state === 'stopped');
+  $('stack-start').classList.toggle('done', up);
   $('stack-start').disabled = state !== 'stopped' || stackBusy || s.grasp.running;
   $('stack-stop').disabled = !up || stackBusy || s.grasp.running;
   $('stack-restart').disabled = !up || stackBusy || s.grasp.running;
@@ -162,11 +170,13 @@ export function renderCtl(s, busy) {
   const fb = s.ak45_fb || [];
   $('fb').innerHTML = fb.length && !s.ctl_stale.fb ? fb.map((r) => {
     let cls = 'ok', txt = '정상';
+    const none = r.age === null || r.pos === null || r.cur === null;   // never heard from (null = NaN from can_node)
     if (r.err) { cls = 'bad'; txt = `에러 ${r.err}`; }
-    else if (r.age === null || r.age > 0.2) { cls = 'bad'; txt = '끊김'; }
+    else if (none) { cls = 'bad'; txt = '피드백 없음'; }
+    else if (r.age > 0.2) { cls = 'bad'; txt = '끊김'; }
     else if (r.temp >= 75) { cls = 'warn'; txt = '뜨거움'; }
-    return `<tr><td>AK45 ${r.id}</td><td class="${cls}">${txt}</td><td>${r.pos.toFixed(1)}°</td><td>${r.cur.toFixed(2)} A</td>
-      <td class="${r.temp >= 75 ? 'warn' : ''}">${r.temp} °C</td><td class="${r.cmd ? 'ok' : 'dim'}">${r.cmd ? '가능' : '막힘'}</td></tr>`;
+    return `<tr><td>AK45 ${r.id}</td><td class="${cls}">${txt}</td><td>${none ? '—' : r.pos.toFixed(1) + '°'}</td><td>${none ? '—' : r.cur.toFixed(2) + ' A'}</td>
+      <td class="${r.temp >= 75 ? 'warn' : ''}">${none ? '—' : r.temp + ' °C'}</td><td class="${r.cmd ? 'ok' : 'dim'}">${r.cmd ? '가능' : '막힘'}</td></tr>`;
   }).join('') : '<tr><td colspan="6" class="dim">피드백 없음 — 스택(can_node)·can0·AK45 전원</td></tr>';
 
   // 3D (only once the page has been shown) + manual joints: current value

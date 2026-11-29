@@ -72,9 +72,46 @@ $('cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
 $('grasp').addEventListener('click', () => {
   const cmd = { cmd: 'grasp', source };
   lastStage = '';
-  if (source === 'manual') for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
+  if (source === 'manual') {
+    for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
+    if (reach.ok === false) {                      // robot_service would refuse it (same check, /reachable)
+      alert(`dx ${cmd.dx}, dy ${cmd.dy}: 모델 학습 범위 밖이라 robot_service 가 거부합니다 — 지도의 초록 칸 안으로`);
+      return;
+    }
+  }
   send(cmd);
 });
+
+// manual offsets the model accepts (reach_mask_v65): the map from /reach.json, the exact answer from /reachable
+const reach = { grid: null, ok: null, seq: 0 };
+function drawReach() {
+  const cv = $('reach-map'), g = reach.grid;
+  if (!cv || !g) return;
+  const c = cv.getContext('2d'), nx = g.gx.length, ny = g.gy.length, cw = cv.width / ny, ch = cv.height / nx;
+  c.clearRect(0, 0, cv.width, cv.height);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {     // rows: dx (top = +dx), columns: dy
+    c.fillStyle = g.valid[i][j] ? 'rgba(52,199,89,0.45)' : 'rgba(255,255,255,0.05)';
+    c.fillRect(j * cw, (nx - 1 - i) * ch, cw - 0.5, ch - 0.5);
+  }
+  const dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
+  const u = ((dy - g.gy[0]) / (g.gy[ny - 1] - g.gy[0])) * (cv.width - cw) + cw / 2;
+  const v = (1 - (dx - g.gx[0]) / (g.gx[nx - 1] - g.gx[0])) * (cv.height - ch) + ch / 2;
+  c.fillStyle = reach.ok === false ? '#ff453a' : '#fff';
+  c.beginPath(); c.arc(u, v, 3.5, 0, 2 * Math.PI); c.fill();
+}
+async function checkReach() {
+  const seq = ++reach.seq, dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
+  try {
+    const r = await (await fetch(`/reachable?dx=${dx}&dy=${dy}`)).json();
+    if (seq !== reach.seq) return;
+    reach.ok = r.ok;
+    $('reach-ok').textContent = r.ok ? `dx ${dx}, dy ${dy}: 범위 안 ✓` : `dx ${dx}, dy ${dy}: 범위 밖 — 잡기 거부됨 (dx −0.14…+0.04, dy −0.30…+0.30)`;
+    $('reach-ok').className = r.ok ? 'ok' : 'bad';
+  } catch (e) { reach.ok = null; }
+  drawReach();
+}
+fetch('/reach.json').then((r) => r.json()).then((g) => { reach.grid = g; checkReach(); }).catch(() => {});
+for (const k of ['dx', 'dy']) $(k).addEventListener('input', checkReach);
 for (const el of $('source').children) el.addEventListener('click', () => setSource(el.dataset.v));
 
 // main view <-> control page (remembered per tab)
@@ -120,6 +157,9 @@ function nextStep(s) {
   if (sk && sk.state === 'stopped') return ['스택 꺼짐 → 제어 탭: 스택 켜기', 'bad'];
   if (c0 && (!c0.exists || !c0.up)) return ['can0 꺼짐 → 제어 탭: can0 올리기', 'bad'];
   if ((sk && (sk.missing || []).includes('can_node')) || s.stale.can) return ['can_node 없음 → 제어 탭: 다시 켜기', 'bad'];
+  const fb = s.ctl_stale && !s.ctl_stale.fb ? s.ak45_fb || [] : [];
+  const deaf = fb.filter((r) => r.age === null || r.cur === null).map((r) => r.id);
+  if (deaf.length) return [`AK45 ${deaf.join(', ')} 피드백 없음 → 모터 전원·CAN 선 확인 (Init 안 됨)`, 'bad'];
   if (can.estop) return ['STOP 상태 → Init 으로 풀기', 'bad'];
   if (!can.armed) return ['Init 필요 (CAN 노랑 = AK45 arm 전)', ''];
   if (!s.camera) return ['카메라 영상 없음', 'bad'];
@@ -191,10 +231,13 @@ function render(s) {
     const fb = !s.ctl_stale.fb && (s.ak45_fb || []).find((r) => r.id === i + 1);
     const [txt, cls] = s.stale.can ? ['can_node 없음', 'bad'] : AK_BLOCK[blk] || [blk || '상태 없음', 'bad'];
     const parts = [`<b class="${cls}">${txt}</b>`];
-    if (fb) {
+    if (fb) {                                       // pos / cur are null without feedback (NaN from can_node)
       if (fb.err) parts.push(`<b class="bad">에러 ${fb.err}</b>`);
-      else if (fb.age === null || fb.age > 0.2) parts.push('<b class="bad">피드백 끊김</b>');
-      parts.push(`<b class="${fb.temp >= 75 ? 'warn' : ''}">${fb.temp}°C</b>`, `${fb.cur.toFixed(2)} A`);
+      if (fb.age === null || fb.cur === null) parts.push('<b class="bad">피드백 없음 (AK45 전원·CAN 선)</b>');
+      else {
+        if (fb.age > 0.2) parts.push('<b class="bad">피드백 끊김</b>');
+        parts.push(`<b class="${fb.temp >= 75 ? 'warn' : ''}">${fb.temp}°C</b>`, `${fb.cur.toFixed(2)} A`);
+      }
     }
     tile.querySelector('.d').innerHTML = parts.join(' · ');
   }
