@@ -138,3 +138,41 @@ def test_vision_cube_carries_base_position(m):
     assert m.snapshot(T0)["cube"]["base"] == pytest.approx([0.26, -0.295, 0.765])
     m.on_vision(False, None, 0.0, T0)
     assert m.snapshot(T0)["cube"]["valid"] is False
+
+
+# ------------------------------------------------------------------ control page (2026-11-29)
+def test_ak45_feedback_rows(m):
+    s = m.snapshot(T0)
+    assert s["ak45_fb"] == [] and s["ctl_stale"]["fb"] is True
+    m.on_ak45_feedback([1, 2], [10.0, -5.5], [0.4, -0.1], [45, 61], [0, 3], [0.01, float("inf")], [True, False], T0)
+    rows = m.snapshot(T0 + 0.5)["ak45_fb"]
+    assert rows[0] == {"id": 1, "pos": 10.0, "cur": 0.4, "temp": 45, "err": 0, "age": 0.01, "cmd": True}
+    assert rows[1]["age"] is None and rows[1]["err"] == 3 and rows[1]["cmd"] is False
+    assert m.snapshot(T0 + 0.5)["ctl_stale"]["fb"] is False
+    assert m.snapshot(T0 + 1.5)["ctl_stale"]["fb"] is True
+    json.dumps(m.snapshot(T0))
+
+
+def test_servo_state_degrees(m):
+    m.on_servo_state(["hand_base_to_finger_1_1", "wrist_yaw_to_hand_base"], [0.5, -0.25], T0)
+    sd = m.snapshot(T0)["servo_deg"]
+    assert abs(sd["hand_base_to_finger_1_1"] - 28.64788975654116) < 1e-9 and abs(sd["wrist_yaw_to_hand_base"] + 14.32394487827058) < 1e-9
+
+
+def test_pressure_raw_and_results(m):
+    assert m.snapshot(T0)["pressure_raw"] is None
+    m.on_pressure_raw([72, 0, 3, 0, 0, 0], T0)
+    s = m.snapshot(T0)
+    assert s["pressure_raw"] == [72, 0, 3, 0, 0, 0] and s["ctl_stale"]["raw"] is False
+    for i in range(12):
+        m.on_command_result("ak45", True, [1], "" if i else "NotArmed", T0 + i)
+    r = m.snapshot(T0 + 20)["results"]
+    assert len(r) == 8 and r[-1]["t_ago"] == 9.0 and r[0]["src"] == "ak45"
+
+
+def test_host_status_passes_through(m):
+    assert m.snapshot(T0)["host"] == {"can0": None, "stack": None}
+    m.on_host({"exists": True, "up": True, "state": "ERROR-ACTIVE", "bitrate": 1000000, "qlen": 1000},
+              {"state": "running", "pid": 7, "log": ["a"]})
+    h = m.snapshot(T0)["host"]
+    assert h["can0"]["up"] is True and h["stack"]["state"] == "running"

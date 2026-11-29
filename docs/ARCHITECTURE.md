@@ -404,6 +404,10 @@ v1 대비 고칠 점 (`can_node`에 반영):
   - 웹은 관찰과 명령 전달만 한다. 웹이 죽어도 스택은 돈다. 웹 STOP은 편의 기능이고, 비상정지의 최종 수단은 실물 스위치와 `can_node`다. 콜백 하나가 예외를 던져도 ROS 쪽은 계속 돈다(로그만).
   - DDS: 카메라 영상을 받으므로 SHM 프로필(`docker/fastdds_shm.xml`, §7.1). compose `web`은 `network_mode: host`, `ipc: host`, `docker/entrypoint.sh`.
 - 부하(시뮬 스택, 2026-11-28): 브라우저가 없을 때 코어 하나의 약 12 %(초당 약 180개 메시지의 파이썬 콜백), 영상을 보는 브라우저 하나에 약 22 %.
+- **제어 화면** (2026-11-29, 헤더의 관제/제어 전환): 실물 첫 시험에서 쓰던 기능을 웹에 넣었다.
+  - 명령 추가: `can_up`(can0 1 Mbit/s·txqueuelen 1000으로 올림: `sudo -n` → `pkexec`, 안 되면 칠 명령을 답), `stack_start`/`stack_stop`(`ros2 launch jax_bringup robot.launch.py camera:=<stack_camera>`를 새 프로세스 그룹으로; 끄기는 SIGINT → SIGTERM → SIGKILL, 로그·pid는 `$ROS_HOME/jax_web/`; 다른 곳에서 띄운 스택은 `external`로 보이고 두 번 띄우지 않음; web_node가 꺼져도 스택은 그대로; 파라미터 `manage_stack`), `joint`(관절 하나, 로봇 각도 °: `joints.yaml`의 실효 한계 밖은 거부·자르지 않음 → `/ak45|finger|servo/command`; 장치 노드·can_node가 다시 검사, Init 전에는 can_node가 막음). 잡기 중에는 `joint`·`stack_*`·`can_up`을 거부, stop은 언제나.
+  - 받는 것 추가: `/can/ak45/feedback`(온도·전류·명령 가능), `/finger/state`·`/servo/state`, `/can/pressure_raw`, `/{ak45,finger,servo,can}/command_result`(최근 8개). HTTP `GET /joints.json`(관절 표). 1 s마다 can0 링크와 스택 상태(`jax_web.stack`).
+  - 화면: 연결(can0·스택·로그), 준비(Init, AK45 표), 모터 수동 제어(14관절 슬라이더 + 보내기, 확인창), 압력(바이트·N, 0x48 이상 초록), 명령 결과.
 
 ## 6. 인터페이스 패키지 `jax_interfaces`
 

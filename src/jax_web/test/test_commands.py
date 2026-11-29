@@ -137,3 +137,64 @@ def test_no_cancel_after_grasp_ended(g):
     g.client_disconnected("a", T0)
     g.grasp_ended()
     assert not g.due_cancel(T0 + 5.0)
+
+
+# ------------------------------------------------------------------ control page (2026-11-29): can0, stack, manual joints
+from jax_common.joints import JointTable, default_table_path   # noqa: E402
+
+TABLE = JointTable.load(default_table_path())
+
+
+@pytest.fixture
+def gt():
+    gate = CommandGate(joint_table=TABLE)
+    gate.client_connected("a", T0)
+    return gate
+
+
+def test_control_commands_allowed(gt):
+    for name in ("can_up", "stack_start", "stack_stop"):
+        d = gt.check({"cmd": name}, "REAL", "a", T0)
+        assert d.ok and d.action == name, (name, d)
+
+
+def test_joint_command_maps_to_device_and_radians(gt):
+    d = gt.check({"cmd": "joint", "joint": "upper_arm_to_under_arm", "deg": 20.0}, "REAL", "a", T0)
+    assert d.ok and d.action == "joint"
+    assert d.args["dev"] == "ak45" and d.args["joint"] == "upper_arm_to_under_arm"
+    assert abs(d.args["rad"] - 0.3490658503988659) < 1e-12
+    finger = TABLE.by_motor("servo", 3).joint                   # servo 0-5 -> finger_node
+    assert gt.check({"cmd": "joint", "joint": finger, "deg": 10}, "REAL", "a", T0).args["dev"] == "finger"
+    wrist = TABLE.by_motor("servo", 9).joint                    # servo 6-9 -> servo_node
+    assert gt.check({"cmd": "joint", "joint": wrist, "deg": -5}, "REAL", "a", T0).args["dev"] == "servo"
+
+
+def test_joint_outside_limit_refused_not_clamped(gt):
+    j = TABLE.by_joint("shoulder_roll_to_shoulder_yaw")          # 0..50 deg
+    for deg in (j.limit_deg[1] + 0.5, j.limit_deg[0] - 0.5, 1e9):
+        d = gt.check({"cmd": "joint", "joint": j.joint, "deg": deg}, "REAL", "a", T0)
+        assert not d.ok and "limit" in d.reason, (deg, d)
+    assert gt.check({"cmd": "joint", "joint": j.joint, "deg": j.limit_deg[1]}, "REAL", "a", T0).ok   # edge is in
+
+
+def test_joint_bad_values_refused(gt):
+    for cmd in ({"cmd": "joint", "joint": "nope", "deg": 1}, {"cmd": "joint", "deg": 1},
+                {"cmd": "joint", "joint": "upper_arm_to_under_arm", "deg": "5"},
+                {"cmd": "joint", "joint": "upper_arm_to_under_arm", "deg": True},
+                {"cmd": "joint", "joint": "upper_arm_to_under_arm", "deg": float("nan")},
+                {"cmd": "joint", "joint": "upper_arm_to_under_arm"}):
+        assert not gt.check(cmd, "REAL", "a", T0).ok, cmd
+
+
+def test_joint_without_table_refused(g):
+    d = g.check({"cmd": "joint", "joint": "upper_arm_to_under_arm", "deg": 1.0}, "REAL", "a", T0)
+    assert not d.ok and "table" in d.reason
+
+
+def test_manual_and_stack_stop_refused_while_grasping(gt):
+    assert gt.check({"cmd": "grasp", "source": "manual"}, "REAL", "a", T0).ok
+    for cmd in ({"cmd": "joint", "joint": "upper_arm_to_under_arm", "deg": 1.0}, {"cmd": "stack_stop"},
+                {"cmd": "stack_start"}, {"cmd": "can_up"}):
+        d = gt.check(cmd, "REAL", "a", T0)
+        assert not d.ok and "grasp" in d.reason, cmd
+    assert gt.check({"cmd": "stop"}, "REAL", "a", T0).ok       # stop always

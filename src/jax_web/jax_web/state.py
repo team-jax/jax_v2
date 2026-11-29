@@ -11,6 +11,7 @@ SIM_FRESH_S = 2.0        # /sim/status (sim_node) received within this -> SIM mo
 STALE_S = 1.0            # an input older than this is stale (shown grey / red in the page)
 LEVELS = {0: "ok", 1: "warn", 2: "error", 3: "error"}   # diagnostic_msgs/DiagnosticStatus (3 = STALE)
 AK45_IDS = ("1", "2", "3", "4")
+RESULTS_KEPT = 8         # control page: last command results shown
 
 
 def _fresh(t, now, limit):
@@ -31,6 +32,12 @@ class StateModel:
         self.grasp = {"running": False, "stage": "", "t": 0.0, "last": None}
         self.camera_p, self.camera_q, self.camera_K = None, None, None
         self.cube_used_t, self.cube_used = None, None
+        # control page (2026-11-29)
+        self.fb_t, self.fb = None, []             # /can/ak45/feedback rows
+        self.servo_deg = {}                       # /finger/state, /servo/state (values can_node sent), degrees
+        self.raw_t, self.raw = None, None         # /can/pressure_raw bytes
+        self.results = []                         # (t, src, accepted, sent ids, reason)
+        self.host = {"can0": None, "stack": None}
 
     # ------------------------------------------------------------- inputs
     def on_can_status(self, level, values, now):
@@ -84,6 +91,27 @@ class StateModel:
         """/robot/cube_marker (base_link): the cube the chain is using."""
         self.cube_used_t, self.cube_used = now, {"p": [float(v) for v in p], "q": [float(v) for v in q]}
 
+    def on_ak45_feedback(self, ids, pos_deg, cur_a, temp_c, err, age_s, commandable, now):
+        self.fb_t = now
+        self.fb = [{"id": int(i), "pos": float(p), "cur": float(c), "temp": int(t), "err": int(e),
+                    "age": float(a) if math.isfinite(a) else None, "cmd": bool(k)}
+                   for i, p, c, t, e, a, k in zip(ids, pos_deg, cur_a, temp_c, err, age_s, commandable)]
+
+    def on_servo_state(self, names, pos_rad, now):
+        for n, p in zip(names, pos_rad):
+            self.servo_deg[n] = math.degrees(float(p))
+
+    def on_pressure_raw(self, data, now):
+        self.raw_t, self.raw = now, [int(b) for b in data]
+
+    def on_command_result(self, src, accepted, sent, reason, now):
+        self.results.append((now, str(src), bool(accepted), [int(i) for i in sent], str(reason)))
+        del self.results[:-RESULTS_KEPT]
+
+    def on_host(self, can0, stack):
+        """can0 link (jax_web.stack.can_info) and the stack process status, polled by web_node."""
+        self.host = {"can0": None if can0 is None else dict(can0), "stack": None if stack is None else dict(stack)}
+
     # ------------------------------------------------------------- output
     def snapshot(self, now):
         v = self.can_values
@@ -106,5 +134,13 @@ class StateModel:
                                                                 "K": None if self.camera_K is None
                                                                 else dict(self.camera_K)},
             "cube_used": dict(self.cube_used) if _fresh(self.cube_used_t, now, STALE_S) else None,
+            "ak45_fb": [dict(r) for r in self.fb],
+            "servo_deg": dict(self.servo_deg),
+            "pressure_raw": None if self.raw is None else list(self.raw),
+            "results": [{"t_ago": round(now - t, 1), "src": src, "accepted": a, "sent": list(s), "reason": r}
+                        for t, src, a, s, r in self.results],
+            "host": {"can0": None if self.host["can0"] is None else dict(self.host["can0"]),
+                     "stack": None if self.host["stack"] is None else dict(self.host["stack"])},
+            "ctl_stale": {"fb": not _fresh(self.fb_t, now, STALE_S), "raw": not _fresh(self.raw_t, now, STALE_S)},
             "stale": stale,
         }

@@ -1,0 +1,116 @@
+// Control page (2026-11-29): can0, the robot stack, Init, one joint by hand, AK45 feedback, pressure, command results.
+// The server checks every command again (jax_web.commands): joint limits refuse, they never clamp.
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const PAD_NAMES = ['가운데 첫', '옆 첫', '엄지 첫', '(미연결)', '(미연결)', '(미연결)'];
+const GRIP_RAW = 0x48;                    // ~0.3 N (HANDOFF A6)
+const GROUPS = { ak45: 'AK45 (팔)', finger: '손가락 서보 0–5', servo: '손목·회전 서보 6–9' };
+
+let rows = [], send = null, getState = null, lastLog = '';
+
+export async function initCtl(sendFn, stateFn) {
+  send = sendFn; getState = stateFn;
+  $('can-up').addEventListener('click', () => send({ cmd: 'can_up' }));
+  $('stack-start').addEventListener('click', () => send({ cmd: 'stack_start' }));
+  $('stack-stop').addEventListener('click', () => {
+    const s = getState();
+    const armed = s && s.can && s.can.armed && !s.stale.can;
+    if (confirm((armed ? '팔이 arm 된 상태입니다. ' : '') + '스택을 끄면 can_node 가 멈춰 AK45 힘이 풀립니다 — 팔이 떨어집니다.\n팔을 받쳤나요?'))
+      send({ cmd: 'stack_stop' });
+  });
+  $('init2').addEventListener('click', () => {
+    if (confirm('Init: 팔이 늘어뜨린 자세(모든 관절 0°)인가요?\n서보가 시작 자세로 한 번에 점프합니다 — 손을 치우고, 한 사람은 STOP 준비.'))
+      send({ cmd: 'init' });
+  });
+  try { rows = (await (await fetch('/joints.json')).json()).joints || []; } catch (e) { rows = []; }
+  buildJoints();
+}
+
+function buildJoints() {
+  const box = $('joints');
+  box.innerHTML = '';
+  for (const dev of ['ak45', 'finger', 'servo']) {
+    const g = document.createElement('div');
+    g.className = 'jgrp'; g.textContent = GROUPS[dev];
+    box.append(g);
+    for (const r of rows.filter((x) => x.dev === dev)) {
+      const el = document.createElement('div');
+      el.className = 'jrow';
+      const v = Math.min(Math.max(0, r.lo), r.hi);
+      el.innerHTML = `<span class="nm"><b>${esc(r.name)}</b><small>${esc(r.joint)}</small></span>
+        <input type="range" min="${r.lo}" max="${r.hi}" step="0.5" value="${v}">
+        <input type="number" min="${r.lo}" max="${r.hi}" step="0.5" value="${v}">
+        <span class="now">—</span><button>보내기</button>`;
+      const [range, numIn] = el.querySelectorAll('input');
+      range.addEventListener('input', () => { numIn.value = range.value; numIn.classList.add('dirty'); });
+      numIn.addEventListener('input', () => { range.value = numIn.value; numIn.classList.add('dirty'); });
+      el.querySelector('button').addEventListener('click', () => {
+        const deg = parseFloat(numIn.value);
+        if (!Number.isFinite(deg)) return;
+        if (deg < r.lo || deg > r.hi) { alert(`${r.name}: ${r.lo}…${r.hi}° 밖 (자르지 않고 거부)`); return; }
+        if (!confirm(`${r.name} (${r.joint}) → ${deg}° 로 보냅니다. 팔 옆에 계신가요?`)) return;
+        if (send({ cmd: 'joint', joint: r.joint, deg })) numIn.classList.remove('dirty');
+      });
+      el.dataset.joint = r.joint;
+      box.append(el);
+    }
+  }
+}
+
+const deg = (rad) => (rad * 180) / Math.PI;
+function dot(el, cls) { el.querySelector('i').className = cls; }
+
+export function renderCtl(s, busy) {
+  const h = s.host || {}, c0 = h.can0, sk = h.stack;
+  dot($('c-can'), !c0 ? '' : !c0.exists ? 'bad' : c0.up ? (c0.state === 'ERROR-ACTIVE' ? 'ok' : 'warn') : 'bad');
+  $('c-can-d').textContent = !c0 ? '' : !c0.exists ? '없음 (USB-CAN 어댑터?)'
+    : `${c0.up ? 'UP' : 'DOWN'} · ${c0.state || '?'} · ${c0.bitrate ? c0.bitrate / 1000 + ' kbit/s' : '—'} · txqueuelen ${c0.qlen ?? '?'}`;
+  $('can-up').disabled = !c0 || !c0.exists || c0.up || busy.has('can_up');
+  const state = sk ? sk.state : 'none';
+  dot($('c-stack'), state === 'running' ? 'ok' : state === 'external' ? 'warn' : '');
+  $('c-stack-d').textContent = state === 'running' ? `켜짐 (pid ${sk.pid})` : state === 'external' ? `밖에서 켜짐 (pid ${sk.pids.join(', ')})`
+    : state === 'stopped' ? '꺼짐' : '이 web_node 는 스택을 다루지 않음';
+  $('stack-start').disabled = state !== 'stopped' || busy.has('stack_start') || s.grasp.running;
+  $('stack-stop').disabled = state !== 'running' || busy.has('stack_stop') || s.grasp.running;
+  const log = sk && sk.log ? sk.log.join('\n') : '';
+  if (log !== lastLog) { const pre = $('stack-log'); pre.textContent = log; pre.scrollTop = pre.scrollHeight; lastLog = log; }
+
+  const armed = !s.stale.can && s.can.armed && !s.can.estop;
+  const mark = $('init2-mark');
+  mark.textContent = busy.has('init') ? '…' : s.can.estop && !s.stale.can ? 'STOP' : armed ? '✓ armed' : '';
+  mark.className = busy.has('init') ? 'warn' : armed ? 'ok' : 'warn';
+  $('init2').disabled = s.grasp.running || busy.has('init');
+
+  // AK45 feedback
+  const fb = s.ak45_fb || [];
+  $('fb').innerHTML = fb.length && !s.ctl_stale.fb ? fb.map((r) => {
+    let cls = 'ok', txt = '정상';
+    if (r.err) { cls = 'bad'; txt = `에러 ${r.err}`; }
+    else if (r.age === null || r.age > 0.2) { cls = 'bad'; txt = '끊김'; }
+    else if (r.temp >= 75) { cls = 'warn'; txt = '뜨거움'; }
+    return `<tr><td>AK45 ${r.id}</td><td class="${cls}">${txt}</td><td>${r.pos.toFixed(1)}°</td><td>${r.cur.toFixed(2)} A</td>
+      <td class="${r.temp >= 75 ? 'warn' : ''}">${r.temp} °C</td><td class="${r.cmd ? 'ok' : 'dim'}">${r.cmd ? '가능' : '막힘'}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="dim">피드백 없음 — 스택(can_node)·can0·AK45 전원</td></tr>';
+
+  // manual joints: current value
+  const cur = Object.assign({}, s.joints ? Object.fromEntries(Object.entries(s.joints).map(([k, v]) => [k, deg(v)])) : {}, s.servo_deg || {});
+  for (const el of document.querySelectorAll('#joints .jrow')) {
+    const v = cur[el.dataset.joint];
+    el.querySelector('.now').textContent = v === undefined ? '—' : `${v.toFixed(1)}°`;
+    el.querySelector('button').disabled = s.grasp.running;
+  }
+
+  // pressure: raw bytes (0..255) + N
+  const raw = s.ctl_stale.raw ? null : s.pressure_raw;
+  $('pads').innerHTML = PAD_NAMES.map((n, i) => {
+    const b = raw ? raw[i] : null, f = s.stale.pressure ? null : s.pressure_n[i];
+    return `<div class="pad${i > 2 ? ' off' : ''}"><span>${n}</span><span class="bar"><i class="${b !== null && b >= GRIP_RAW ? 'on' : ''}" style="width:${b === null ? 0 : (b / 255) * 100}%"></i></span>
+      <span>${b === null ? '—' : '0x' + b.toString(16).padStart(2, '0')}${f === null || f === undefined ? '' : ' · ' + f.toFixed(2) + ' N'}</span></div>`;
+  }).join('');
+
+  // command results (newest first)
+  const res = (s.results || []).slice().reverse();
+  $('results').innerHTML = res.length ? res.map((r) => `<div><span>${r.t_ago.toFixed(0)}s 전</span><span>${esc(r.src)}</span>
+    <span class="${!r.accepted ? 'bad' : r.reason ? 'warn' : 'ok'}">${r.accepted ? 'accepted' : 'rejected'}</span>
+    <span>[${r.sent.join(', ')}]</span><span>${esc(r.reason)}</span></div>`).join('') : '<div>없음</div>';
+}
