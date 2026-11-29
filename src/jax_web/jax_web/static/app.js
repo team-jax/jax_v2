@@ -1,6 +1,6 @@
 // JAX dashboard: one WebSocket (state in, commands out), the desk view overlay, buttons.
 import { View3D } from './view3d.js';
-import { initCtl, renderCtl } from './ctl.js';
+import { initCtl, renderCtl, showCtl } from './ctl.js';
 
 const $ = (id) => document.getElementById(id);
 const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
@@ -77,10 +77,11 @@ function setTab(v) {
   for (const el of $('tabs').children) el.classList.toggle('on', el.dataset.v === v);
   try { sessionStorage.setItem('jax_tab', v); } catch (e) { /* private mode */ }
   if (v === 'main') view3d.update && st && view3d.update(st);
+  else showCtl();
 }
 for (const el of $('tabs').children) el.addEventListener('click', () => setTab(el.dataset.v));
-try { setTab(sessionStorage.getItem('jax_tab') || 'main'); } catch (e) { setTab('main'); }
 initCtl(send, () => st);
+try { setTab(sessionStorage.getItem('jax_tab') || 'main'); } catch (e) { setTab('main'); }
 
 function setSource(v) {
   source = v;

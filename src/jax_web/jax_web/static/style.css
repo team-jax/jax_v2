@@ -108,6 +108,7 @@ body.ctlv main { display:none; } body.ctlv .ctl { display:grid; }
 .pad .bar i { display:block; height:100%; background:var(--blue); } .pad .bar i.on { background:var(--ok); }
 .pad span:last-child { text-align:right; color:var(--text); font-variant-numeric:tabular-nums; }
 .pad.off { opacity:.4; }
+.card.c3d { min-height:340px; } .c3d .view { flex:1; min-height:280px; }
 #results div { font-size:12px; color:var(--dim); border-top:1px solid var(--line); padding:4px 0; display:flex; gap:8px; }
 #results .ok { color:var(--ok); } #results .bad { color:var(--bad); } #results .warn { color:var(--warn); }
 

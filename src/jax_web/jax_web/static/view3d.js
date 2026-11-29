@@ -20,8 +20,12 @@ function lighten(root) {
 }
 
 export class View3D {
-  constructor(el) {
+  // opts.ghost: also draw a translucent blue copy of the robot (the control page's slider targets, setGhost)
+  constructor(el, opts = {}) {
     this.el = el;
+    this.wantGhost = !!opts.ghost;
+    this.ghost = null;
+    this.ghostJoints = null;
     this.cubeHalf = 0.025;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -88,7 +92,7 @@ export class View3D {
     try {
       const text = await (await fetch('/robot.urdf')).text();
       const manager = new THREE.LoadingManager();
-      manager.onLoad = () => this.draw();
+      manager.onLoad = () => { this.makeGhost(); this.draw(); };
       const loader = new URDFLoader(manager);
       loader.loadMeshCb = (path, mgr, done) => {
         if (/\.dae$/i.test(path)) {
@@ -106,6 +110,28 @@ export class View3D {
       this.scene.add(this.robot);
       if (this.joints) this.update({ joints: this.joints });
     } catch (e) { /* the rest of the scene still shows */ }
+  }
+
+  makeGhost() {
+    if (!this.wantGhost || this.ghost || !this.robot) return;
+    const mat = new THREE.MeshStandardMaterial({ color: BLUE, transparent: true, opacity: 0.32, depthWrite: false });
+    this.ghost = this.robot.clone();          // URDFRobot.copy rebuilds its joint map; geometry is shared
+    this.ghost.traverse((o) => { if (o.isMesh) { o.material = mat; o.renderOrder = 1; } });
+    this.ghost.visible = false;
+    this.scene.add(this.ghost);
+    if (this.ghostJoints) this.setGhost(this.ghostJoints);
+  }
+
+  // joints: {name: rad} for every joint to show, or null to hide the copy
+  setGhost(joints) {
+    this.ghostJoints = joints;
+    if (!this.ghost) return;
+    this.ghost.visible = !!joints;
+    if (joints) for (const [name, v] of Object.entries(joints)) {
+      const j = this.ghost.joints[name];
+      if (j) j.setJointValue(v);
+    }
+    this.draw();
   }
 
   resize() {

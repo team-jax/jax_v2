@@ -1,12 +1,41 @@
 // Control page (2026-11-29): can0, the robot stack, Init, one joint by hand, AK45 feedback, pressure, command results.
 // The server checks every command again (jax_web.commands): joint limits refuse, they never clamp.
+import { View3D } from './view3d.js';
+
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const PAD_NAMES = ['가운데 첫', '옆 첫', '엄지 첫', '(미연결)', '(미연결)', '(미연결)'];
 const GRIP_RAW = 0x48;                    // ~0.3 N (HANDOFF A6)
 const GROUPS = { ak45: 'AK45 (팔)', finger: '손가락 서보 0–5', servo: '손목·회전 서보 6–9' };
 
-let rows = [], send = null, getState = null, lastLog = '';
+let rows = [], send = null, getState = null, lastLog = '', view = null;
+
+// the control page's 3D view: made the first time the page is shown (a second WebGL view costs only when used)
+export function showCtl() {
+  if (!view) view = new View3D($('view3d-ctl'), { ghost: true });
+  const s = getState && getState();
+  if (s) { view.update(s); updateGhost(s); }
+}
+
+function current(s) {
+  const cur = {};
+  if (s && s.joints) for (const [k, v] of Object.entries(s.joints)) cur[k] = deg(v);
+  return Object.assign(cur, (s && s.servo_deg) || {});
+}
+
+// ghost = the actual pose with the changed (not yet sent) sliders applied; hidden when nothing is changed
+function updateGhost(s) {
+  if (!view) return;
+  const dirty = [...document.querySelectorAll('#joints .jrow')].filter((el) => el.querySelector('input[type=number]').classList.contains('dirty'));
+  if (!dirty.length) { view.setGhost(null); return; }
+  const j = {};
+  for (const [k, v] of Object.entries(current(s))) j[k] = (v * Math.PI) / 180;
+  for (const el of dirty) {
+    const d = parseFloat(el.querySelector('input[type=number]').value);
+    if (Number.isFinite(d)) j[el.dataset.joint] = (d * Math.PI) / 180;
+  }
+  view.setGhost(j);
+}
 
 export async function initCtl(sendFn, stateFn) {
   send = sendFn; getState = stateFn;
@@ -21,6 +50,17 @@ export async function initCtl(sendFn, stateFn) {
   $('init2').addEventListener('click', () => {
     if (confirm('Init: 팔이 늘어뜨린 자세(모든 관절 0°)인가요?\n서보가 시작 자세로 한 번에 점프합니다 — 손을 치우고, 한 사람은 STOP 준비.'))
       send({ cmd: 'init' });
+  });
+  $('sync').addEventListener('click', () => {
+    const cur = current(getState());
+    for (const el of document.querySelectorAll('#joints .jrow')) {
+      const v = cur[el.dataset.joint];
+      if (v === undefined) continue;
+      const [range, numIn] = el.querySelectorAll('input');
+      range.value = numIn.value = v.toFixed(1);
+      numIn.classList.remove('dirty');
+    }
+    updateGhost(getState());
   });
   try { rows = (await (await fetch('/joints.json')).json()).joints || []; } catch (e) { rows = []; }
   buildJoints();
@@ -42,14 +82,14 @@ function buildJoints() {
         <input type="number" min="${r.lo}" max="${r.hi}" step="0.5" value="${v}">
         <span class="now">—</span><button>보내기</button>`;
       const [range, numIn] = el.querySelectorAll('input');
-      range.addEventListener('input', () => { numIn.value = range.value; numIn.classList.add('dirty'); });
-      numIn.addEventListener('input', () => { range.value = numIn.value; numIn.classList.add('dirty'); });
+      range.addEventListener('input', () => { numIn.value = range.value; numIn.classList.add('dirty'); updateGhost(getState()); });
+      numIn.addEventListener('input', () => { range.value = numIn.value; numIn.classList.add('dirty'); updateGhost(getState()); });
       el.querySelector('button').addEventListener('click', () => {
         const deg = parseFloat(numIn.value);
         if (!Number.isFinite(deg)) return;
         if (deg < r.lo || deg > r.hi) { alert(`${r.name}: ${r.lo}…${r.hi}° 밖 (자르지 않고 거부)`); return; }
         if (!confirm(`${r.name} (${r.joint}) → ${deg}° 로 보냅니다. 팔 옆에 계신가요?`)) return;
-        if (send({ cmd: 'joint', joint: r.joint, deg })) numIn.classList.remove('dirty');
+        if (send({ cmd: 'joint', joint: r.joint, deg })) { numIn.classList.remove('dirty'); updateGhost(getState()); }
       });
       el.dataset.joint = r.joint;
       box.append(el);
@@ -92,8 +132,9 @@ export function renderCtl(s, busy) {
       <td class="${r.temp >= 75 ? 'warn' : ''}">${r.temp} °C</td><td class="${r.cmd ? 'ok' : 'dim'}">${r.cmd ? '가능' : '막힘'}</td></tr>`;
   }).join('') : '<tr><td colspan="6" class="dim">피드백 없음 — 스택(can_node)·can0·AK45 전원</td></tr>';
 
-  // manual joints: current value
-  const cur = Object.assign({}, s.joints ? Object.fromEntries(Object.entries(s.joints).map(([k, v]) => [k, deg(v)])) : {}, s.servo_deg || {});
+  // 3D (only once the page has been shown) + manual joints: current value
+  if (view && document.body.classList.contains('ctlv')) { view.update(s); updateGhost(s); }
+  const cur = current(s);
   for (const el of document.querySelectorAll('#joints .jrow')) {
     const v = cur[el.dataset.joint];
     el.querySelector('.now').textContent = v === undefined ? '—' : `${v.toFixed(1)}°`;

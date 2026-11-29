@@ -71,6 +71,7 @@
   </div>
   <div class="card wide">
     <h3>모터 수동 제어 <small>로봇 관절 각도 °, 한계 밖은 거부 · 처음엔 ±2–5° 만</small></h3>
+    <button class="b x" id="sync">지금 자세로 슬라이더 맞추기</button>
     <div class="jrow head"><span></span><span></span><span></span><span>지금</span><span></span></div>
     <div id="joints"></div>
   </div>
@@ -79,6 +80,10 @@
     <div id="pads"></div>
     <h3>명령 결과</h3>
     <div id="results"></div>
+  </div>
+  <div class="card c3d">
+    <h3>3D <small>불투명 = 지금 자세 · 파란 반투명 = 슬라이더 목표 (보내기 전)</small></h3>
+    <div class="view robot" id="view3d-ctl"></div>
   </div>
 </section>
 
