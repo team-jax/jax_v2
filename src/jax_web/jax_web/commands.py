@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from jax_policy.table_shift import D_MAX_M, D_MIN_M
 
 ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint",
-           "zero_here", "lower", "release")
+           "zero_here", "lower", "release", "place")
 CONTROL = ("can_up", "stack_start", "stack_stop", "stack_restart")
 STARTS = ("stack_start", "stack_restart")      # optional "camera": true/false (absent: web_node's stack_camera)
 FINGER_SERVO_IDS = range(0, 6)       # finger_node: servo 0-5; servo_node: 6-9 (jax_devices.device_node)
@@ -87,6 +87,13 @@ class CommandGate:
             if mode != "REAL":
                 return Decision(False, "zero_here", {}, "preset: not in SIM (it is the real robot's)")
             return Decision(True, "zero_here")
+        if name == "place":                        # the simulator's cube, at the reference + (dx, dy)
+            if mode != "SIM":
+                return Decision(False, "place", {}, "place: SIM only")
+            args = {k: _number(cmd.get(k, 0.0), lim) for k, lim in (("dx", MANUAL_XY_MAX_M), ("dy", MANUAL_XY_MAX_M),
+                                                                      ("yaw", MANUAL_YAW_MAX_DEG))}
+            bad = [k for k, v in args.items() if v is None]
+            return Decision(False, "place", {}, f"{bad[0]}: bad number") if bad else Decision(True, "place", args)
         if name == "release":
             return Decision(True, "release")
         if name == "lower":                        # a run like a grasp: cancel, STOP and a closed page stop it

@@ -36,11 +36,13 @@
   <div class="view robot" id="view3d"></div>
 
   <aside>
-    <button class="b sim-only" id="reset">리셋</button>
+    <div class="two sim-only"><button class="b" id="reset">리셋</button><button class="b" id="place-open">큐브 놓기</button></div>
     <button class="b" id="init"><span>Init <small id="init-only"></small></span><em id="init-mark"></em></button>
-    <label class="tab-h"><span>책상 높이 <small>어깨축~윗면 cm</small></span><input id="table-cm" type="number" inputmode="decimal" step="0.1" min="42.25" max="51.25" value="47.25"></label>
+    <div class="two">
+      <label class="tab-h" title="어깨축(AK45 1번 중심)에서 책상 윗면까지"><small>어깨축~책상 (cm)</small><input id="table-cm" type="number" inputmode="decimal" step="0.1" min="42.25" max="51.25" value="47.25"></label>
+      <label class="tab-h" title="손가락이 책상에 박으면 늘리고, 큐브를 놓치면 줄입니다"><small>손 여유 (mm)</small><input id="hand-up" type="number" inputmode="decimal" step="1" min="0" max="10" value="3"></label>
+    </div>
     <button class="seen" id="table-seen" hidden></button>
-    <label class="tab-h"><span>손 여유 <small>책상에 박으면 늘림 mm</small></span><input id="hand-up" type="number" inputmode="decimal" step="1" min="0" max="10" value="3"></label>
     <div class="seg" id="source">
       <span data-v="vision" class="on">카메라</span><span data-v="sim_truth" class="sim-only">실제값</span><span data-v="manual">수동</span>
     </div>
@@ -48,14 +50,13 @@
       <label>dx<input id="dx" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>dy<input id="dy" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>yaw<input id="yaw" type="number" inputmode="decimal" step="1" min="-45" max="45" value="0"></label>
-      <div class="reach"><small>칸을 누르세요 · 위 = 로봇에서 먼 쪽</small>
+      <div class="reach"><small id="reach-hint">칸을 누르세요 · 위 = 로봇에서 먼 쪽</small>
         <canvas id="reach-map" width="620" height="364"></canvas>
         <small class="ends"><span>로봇 왼쪽</span><b>▲ 로봇 (앞을 봄)</b><span>로봇 오른쪽 (팔)</span></small>
         <span id="reach-ok">모델 학습 범위 (초록): dx −0.14…+0.04, dy −0.30…+0.30 m</span></div>
     </div>
     <button class="b go" id="grasp">잡기</button>
-    <button class="b x" id="cancel">취소</button>
-    <div class="two"><button class="b x" id="lower">내리기</button><button class="b x" id="release">힘 풀기</button></div>
+    <div class="two"><button class="b x" id="cancel">취소</button><button class="b x" id="lower">내리기</button><button class="b x" id="release">힘 풀기</button></div>
     <div class="stage" id="stage"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div class="now"><b id="stage-name"></b><span id="stage-t"></span></div>
     <div class="reply" id="reply"></div>

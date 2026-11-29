@@ -68,6 +68,21 @@ function send(cmd) {
 // ------------------------------------------------------------------ buttons
 $('stop').addEventListener('click', () => send({ cmd: 'stop' }));
 $('reset').addEventListener('click', () => send({ cmd: 'reset' }));
+// simulator only: the map puts the cube where it is pressed (the robot stays as it is)
+let placing = false;
+function setPlacing(v) {
+  placing = v;
+  $('place-open').classList.toggle('on', v);
+  $('manual').hidden = !v && source !== 'manual';
+  $('reach-hint').textContent = v ? '칸을 누르면 큐브를 거기에 놓습니다 · 위 = 로봇에서 먼 쪽' : '칸을 누르세요 · 위 = 로봇에서 먼 쪽';
+  if (v) checkReach();
+}
+function place() {
+  if (!placing || (st && st.mode !== 'SIM')) return;
+  send({ cmd: 'place', dx: parseFloat($('dx').value) || 0, dy: parseFloat($('dy').value) || 0, yaw: parseFloat($('yaw').value) || 0 });
+}
+$('place-open').addEventListener('click', () => setPlacing(!placing));
+for (const k of ['dx', 'dy', 'yaw']) $(k).addEventListener('change', place);
 $('init').addEventListener('click', () => send(initCmd()));      // skip_table: the control page's checkbox
 
 // shoulder axis -> table top: sent with Init (checked against the camera) and with every grasp (the hand is moved)
@@ -152,6 +167,7 @@ $('reach-map').addEventListener('click', (e) => {
   }
   $('dx').value = cell.dx; $('dy').value = cell.dy;
   checkReach();
+  place();
 });
 async function checkReach() {
   const seq = ++reach.seq, dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
@@ -185,7 +201,7 @@ try { setTab(sessionStorage.getItem('jax_tab') || 'main'); } catch (e) { setTab(
 function setSource(v) {
   source = v;
   for (const el of $('source').children) el.classList.toggle('on', el.dataset.v === v);
-  $('manual').hidden = v !== 'manual';
+  $('manual').hidden = v !== 'manual' && !placing;
 }
 
 function showReply(m) {
@@ -228,6 +244,7 @@ function render(s) {
   const real = s.mode !== 'SIM';
   document.body.classList.toggle('real', real);
   if (real && source === 'sim_truth') setSource('vision');
+  if (real && placing) setPlacing(false);
   const mode = $('d-mode');
   mode.querySelector('span').textContent = s.mode;
   dot(mode, real ? 'warn' : 'ok');
@@ -265,6 +282,7 @@ function render(s) {
   const graspBusy = g.running || busy.has('grasp') || busy.has('lower');
   $('init').disabled = graspBusy || busy.has('init');
   $('reset').disabled = graspBusy || busy.has('reset');
+  $('place-open').disabled = graspBusy;
   $('grasp').disabled = graspBusy;
   $('cancel').disabled = !graspBusy;
   $('lower').disabled = graspBusy || s.stale.can || !can.armed;

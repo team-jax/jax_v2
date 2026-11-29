@@ -51,6 +51,7 @@ from jax_common.xacro_args import ENV as XACRO_ENV
 from jax_interfaces.action import Grasp
 from jax_interfaces.msg import Ak45Feedback, CommandResult, CubeState, Pressure, PressureRaw
 from jax_interfaces.srv import Init, SetPreset, SimReset
+from jax_policy.constants import CUBE_REF_XY
 from jax_robot.grasp_logic import base_to_doc, doc_to_base
 from jax_web import stack as stack_mod
 from jax_web.reach import Reach
@@ -474,6 +475,10 @@ class WebNode(Node):
                     ok, msg = await self._zero_here()
                 elif d.action == "joint":
                     ok, msg = self._send_joint(d.args)
+                elif d.action == "place":
+                    ok, msg = await self._call(self.reset, SimReset.Request(
+                        random_cube=False, seed=-1, x=CUBE_REF_XY[0] + d.args["dx"], y=CUBE_REF_XY[1] + d.args["dy"],
+                        yaw_deg=d.args["yaw"], keep_robot=True), REPLY_S["reset"])
                 elif d.action == "release":
                     ok, msg = await self._call(self.release, Trigger.Request(), REPLY_S["stop"])
                 elif d.action in ("grasp", "lower"):

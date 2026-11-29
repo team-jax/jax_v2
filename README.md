@@ -31,11 +31,14 @@ docker compose up real               # 실물 로봇
 |---|---|
 | 바닥 73 cm 책상으로 시뮬 | `TABLE_CM=47.75 docker compose up sim` |
 | 시뮬 카메라를 GPU로 | `RENDER_HZ=30 docker compose -f compose.yaml -f docker/gpu.yaml up sim` |
-| MuJoCo 창 없이 시뮬 (창은 기본으로 뜬다) | `VIEWER=0 docker compose up sim` |
+| MuJoCo 창도 띄우기 | `VIEWER=1 docker compose up sim` |
 | 카메라 없이 실물(수동 잡기만) | `CAMERA=false docker compose up real` |
 | STM 프레임이 자주 깨질 때 | `CAN_SAMPLE_POINT=0.875 docker compose up real` |
 | 같은 네트워크의 다른 기기에서 보기 | `WEB_HOST=0.0.0.0 docker compose up real` (아무나 조종할 수 있으니 주의) |
 | 코드를 고친 뒤 | 끄고 다시 `up` (알아서 다시 빌드) |
+
+### 시뮬 순서
+`큐브 놓기`를 누르고 지도에서 칸을 누르면 큐브가 거기에 놓인다(무작위는 `리셋`). 그다음 `Init` → `잡기` → `내리기`.
 
 ### 실물 순서
 1. 팔을 **늘어뜨린 채** 전원을 켜고 USB(CAN, STM), 카메라(**USB 3**)를 꽂는다. 그다음 `docker compose up real`. can0는 저절로 켜진다(sudo 필요 없음).

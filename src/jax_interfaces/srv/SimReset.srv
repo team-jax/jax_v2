@@ -5,6 +5,7 @@ float64 x               # cube centre, model README document frame (m)
 float64 y
 float64 yaw_deg
 int64 seed              # -1: keep the current random stream
+bool keep_robot         # true: only the cube is moved (x, y, yaw_deg), no power cycle
 ---
 bool success
 string message

@@ -48,11 +48,12 @@ from jax_sim.camera import (CX, CY, FX, FY, HEIGHT, OPTICAL_FRAME, WIDTH, XACRO_
                             mount_args, world_pose)
 from jax_sim.cube import sample_cube
 from jax_sim.stm_emu import StmEmulator
-from jax_sim.world import TIMESTEP, World, WorldParams
+from jax_sim.world import CUBE_HALF, TIMESTEP, World, WorldParams
 
 BOOT_S = 0.5                    # AK45 feedback silent after a power cycle
 MAX_CATCH_UP = 50               # physics steps per wake-up before giving up on real time
 SETTLE_S = 3.0                  # let the limp arm come to rest at start and after a reset
+VIEW_MARGIN_PX = 25
 PRESSURE_EVERY = 5              # physics steps between pad-force (pressure) samples: 10 ms, sent every 100 ms
 # only what the emulators act on: AK45 position commands (extended 0x4xx) and STM servo commands (standard 0x005);
 # can_feeder's own frames are not looped back into this socket
@@ -72,6 +73,7 @@ class SimNode(Node):
         truth_hz = float(p("truth_hz", 30.0).value)
         joints_file = p("joints_file", "").value or default_table_path()
         random_cube = bool(p("random_cube", True).value)
+        self.visible_cube = bool(p("visible_cube", False).value)    # random cubes only where the camera sees the marker
         # camera mount (jax.urdf.xacro arguments): env JAX_XACRO_ARGS, the setting robot_state_publisher and web_node
         # use (jax_common.xacro_args); unset = the model's defaults (the head placeholder pose). The parameters of
         # the same names (XACRO_ARGS) go on top, for a sim-only look.
@@ -172,7 +174,20 @@ class SimNode(Node):
         return {i: float(self.rng.uniform(-180.0, 180.0)) for i in (1, 2, 3, 4)}
 
     def _place_random_cube(self):
-        self.world.place_cube(*sample_cube(self.rng, self.mask))
+        for _ in range(200):
+            x, y, yaw = sample_cube(self.rng, self.mask)
+            if not self.visible_cube or self._marker_in_view(x, y, yaw):
+                break
+        self.world.place_cube(x, y, yaw)
+
+    def _marker_in_view(self, x, y, yaw):
+        """The whole marker face of a cube lying there is inside the image, MARGIN_PX from the border."""
+        c, s = CUBE_HALF * math.cos(yaw), CUBE_HALF * math.sin(yaw)
+        for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1)):
+            u, v = self.camera.project([x + a * c - b * s, y + a * s + b * c, self.world.cube_z + CUBE_HALF])[:2]
+            if not (VIEW_MARGIN_PX <= u <= WIDTH - VIEW_MARGIN_PX and VIEW_MARGIN_PX <= v <= HEIGHT - VIEW_MARGIN_PX):
+                return False
+        return True
 
     def _power_on_pose(self):
         """AK45s limp, servos at their power-on pose, everything at rest."""
@@ -328,6 +343,15 @@ class SimNode(Node):
     def _on_reset(self, req, res):
         if not req.random_cube and not all(math.isfinite(v) for v in (req.x, req.y, req.yaw_deg)):
             res.success, res.message = False, "x, y, yaw_deg must be finite"
+            return res
+        if req.keep_robot:
+            with self.mu:
+                if req.random_cube:
+                    self._place_random_cube()
+                else:
+                    self.world.place_cube(req.x, req.y, math.radians(req.yaw_deg))
+                res.ak45_offset_deg = [self.ak45.offsets_deg[i] for i in (1, 2, 3, 4)]
+            res.success, res.message = True, "cube placed"
             return res
         with self.mu:
             if req.seed >= 0:

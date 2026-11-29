@@ -303,3 +303,13 @@ def test_hand_clearance_goes_with_the_grasp(g):
     for bad in (-1, 11, "5", None, True):
         d = g.check({"cmd": "grasp", "source": "vision", "hand_up_mm": bad}, "REAL", "a", T0)
         assert not d.ok and "0..10 mm" in d.reason, (bad, d)
+
+
+def test_place_puts_the_cube_in_sim_only(g):
+    d = g.check({"cmd": "place", "dx": -0.06, "dy": 0.04, "yaw": 15}, "SIM", "a", T0)
+    assert d.ok and d.action == "place" and d.args == {"dx": -0.06, "dy": 0.04, "yaw": 15.0}
+    assert not g.check({"cmd": "place", "dx": 0, "dy": 0, "yaw": 0}, "REAL", "a", T0).ok
+    for bad in ({"dx": 0.5}, {"dy": "0"}, {"yaw": 60}, {"dx": None}):
+        assert not g.check(dict({"cmd": "place", "dx": 0.0, "dy": 0.0, "yaw": 0.0}, **bad), "SIM", "a", T0).ok, bad
+    grasp(g)
+    assert not g.check({"cmd": "place", "dx": 0, "dy": 0, "yaw": 0}, "SIM", "b", T0).ok
