@@ -1,5 +1,6 @@
 """sim.launch.py uses vcan0, robot.launch.py uses can0; both bring up can_node + the robot model; robot.launch.py also
-the RealSense D415 driver (no camera needed: the LaunchDescription is only inspected)."""
+the RealSense D415 driver; camera.launch.py the driver, the robot model and vision_node alone (no camera needed: the
+LaunchDescription is only inspected)."""
 import importlib.util
 import os
 
@@ -80,7 +81,7 @@ def test_robot_can_interface_arg():
     assert {"can_interface": "vcan0"} in include_args(ld, context(ld, can_interface="vcan0"))
 
 
-@pytest.mark.parametrize("name", ["sim.launch.py", "robot.launch.py"])
+@pytest.mark.parametrize("name", ["sim.launch.py", "robot.launch.py", "camera.launch.py"])
 def test_xacro_args_reach_the_description(name, monkeypatch):
     """The camera mount: launch arg xacro_args (default env JAX_XACRO_ARGS) goes to description.launch.py."""
     monkeypatch.setenv("JAX_XACRO_ARGS", "camera_mount:=holder camera_pitch_deg:=60")
@@ -112,6 +113,53 @@ def test_realsense_driver():
     urdf = xacro.process_file(os.path.join(get_package_share_directory("jax_description"), "urdf", "jax.urdf.xacro"))
     links = {link.get("name") for link in ET.fromstring(urdf.toxml()).iter("link")}
     assert {"camera_link", "camera_color_optical_frame", "camera_depth_optical_frame"} <= links
+
+
+def test_camera_launch_has_nothing_on_can():
+    """camera.launch.py: the driver, TF and vision_node; no can_node, device node, init or robot service."""
+    ld = load("camera.launch.py")
+    assert sorted(executables(ld)) == ["realsense2_camera_node", "robot_state_publisher", "vision_node"]
+
+
+def test_both_launches_start_the_same_driver(monkeypatch):
+    monkeypatch.setenv("JAX_SHM_PROFILES_FILE", "/some/fastdds_shm.xml")
+    robot, cam = load("robot.launch.py"), load("camera.launch.py")
+    assert realsense_params(robot) == realsense_params(cam)
+    for args in ({"color_profile": "640,480,30"}, {"depth_profile": "640,480,30"}):
+        assert realsense_params(robot, **args) == realsense_params(cam, **args)
+    assert realsense_params(cam, depth_profile="640,480,30")["depth_module.depth_profile"] == "640,480,30"
+    for ld in (robot, cam):
+        node = realsense(ld)
+        node._perform_substitutions(context(ld))
+        assert node.node_name == "/camera/camera"
+        assert [perform_substitutions(context(ld), v) for k, v in node.additional_env] == ["/some/fastdds_shm.xml"]
+    assert realsense(cam).condition is None
+
+
+def vision_params(**args):
+    from launch_ros.utilities import evaluate_parameters
+    from ament_index_python.packages import get_package_share_directory
+    path = os.path.join(get_package_share_directory("jax_vision"), "launch", "vision.launch.py")
+    spec = importlib.util.spec_from_file_location("vision_launch", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ld = mod.generate_launch_description()
+    node = [e for e in ld.entities if getattr(e, "node_executable", None) == "vision_node"][0]
+    out = {}
+    for d in evaluate_parameters(context(ld, **args), node._Node__parameters):
+        out.update(d)
+    return out
+
+
+def test_marker_arguments_reach_vision_node():
+    from jax_vision.detect import MarkerSpec
+    ld = load("camera.launch.py")
+    default = {"marker_id": str(MarkerSpec.marker_id), "marker_dictionary": MarkerSpec.dictionary}
+    assert default in include_args(ld, context(ld))
+    assert dict(default, marker_id="1") in include_args(ld, context(ld, marker_id="1"))
+    assert vision_params() == {"marker_id": 0, "marker_dictionary": "DICT_4X4_50"}     # the node's own defaults
+    assert vision_params(marker_id="1", marker_dictionary="DICT_5X5_50") == {"marker_id": 1,
+                                                                              "marker_dictionary": "DICT_5X5_50"}
 
 
 def test_realsense_parameter_names_are_the_drivers():

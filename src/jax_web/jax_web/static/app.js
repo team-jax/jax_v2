@@ -1,9 +1,16 @@
 // JAX dashboard: one WebSocket (state in, commands out), the desk view overlay, buttons.
 import { View3D } from './view3d.js';
+import { initCmd, initCtl, renderCtl, showCtl } from './ctl.js';
 
 const $ = (id) => document.getElementById(id);
 const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
 const PRESSURE_FULL_N = 3.0;            // bar height 100 %
+// can_node's per-motor Block (jax_can ak45_guard.hpp) -> footer status line
+const AK_BLOCK = {
+  None: ['정상 (armed)', 'ok'], NotArmed: ['Init 전', 'warn'], NeedsRearm: ['재부팅·끊김 → Init', 'warn'],
+  EStop: ['STOP', 'bad'], NoFeedback: ['피드백 없음', 'bad'], MotorError: ['모터 에러', 'bad'],
+  OverTemp: ['과열 (can_node 재시작)', 'bad'],
+};
 const LOST_AFTER_MS = 1500;             // no state for this long -> connection lost (server sends 15 Hz)
 const REPLY_MS = 4000;
 
@@ -60,15 +67,64 @@ function send(cmd) {
 // ------------------------------------------------------------------ buttons
 $('stop').addEventListener('click', () => send({ cmd: 'stop' }));
 $('reset').addEventListener('click', () => send({ cmd: 'reset' }));
-$('init').addEventListener('click', () => send({ cmd: 'init' }));
+$('init').addEventListener('click', () => send(initCmd()));      // skip_table: the control page's checkbox
 $('cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
 $('grasp').addEventListener('click', () => {
   const cmd = { cmd: 'grasp', source };
   lastStage = '';
-  if (source === 'manual') for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
+  if (source === 'manual') {
+    for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
+    if (reach.ok === false) {                      // robot_service would refuse it (same check, /reachable)
+      alert(`dx ${cmd.dx}, dy ${cmd.dy}: 모델 학습 범위 밖이라 robot_service 가 거부합니다 — 지도의 초록 칸 안으로`);
+      return;
+    }
+  }
   send(cmd);
 });
+
+// manual offsets the model accepts (reach_mask_v65): the map from /reach.json, the exact answer from /reachable
+const reach = { grid: null, ok: null, seq: 0 };
+function drawReach() {
+  const cv = $('reach-map'), g = reach.grid;
+  if (!cv || !g) return;
+  const c = cv.getContext('2d'), nx = g.gx.length, ny = g.gy.length, cw = cv.width / ny, ch = cv.height / nx;
+  c.clearRect(0, 0, cv.width, cv.height);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {     // rows: dx (top = +dx), columns: dy
+    c.fillStyle = g.valid[i][j] ? 'rgba(52,199,89,0.45)' : 'rgba(255,255,255,0.05)';
+    c.fillRect(j * cw, (nx - 1 - i) * ch, cw - 0.5, ch - 0.5);
+  }
+  const dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
+  const u = ((dy - g.gy[0]) / (g.gy[ny - 1] - g.gy[0])) * (cv.width - cw) + cw / 2;
+  const v = (1 - (dx - g.gx[0]) / (g.gx[nx - 1] - g.gx[0])) * (cv.height - ch) + ch / 2;
+  c.fillStyle = reach.ok === false ? '#ff453a' : '#fff';
+  c.beginPath(); c.arc(u, v, 3.5, 0, 2 * Math.PI); c.fill();
+}
+async function checkReach() {
+  const seq = ++reach.seq, dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
+  try {
+    const r = await (await fetch(`/reachable?dx=${dx}&dy=${dy}`)).json();
+    if (seq !== reach.seq) return;
+    reach.ok = r.ok;
+    $('reach-ok').textContent = r.ok ? `dx ${dx}, dy ${dy}: 범위 안 ✓` : `dx ${dx}, dy ${dy}: 범위 밖 — 잡기 거부됨 (dx −0.14…+0.04, dy −0.30…+0.30)`;
+    $('reach-ok').className = r.ok ? 'ok' : 'bad';
+  } catch (e) { reach.ok = null; }
+  drawReach();
+}
+fetch('/reach.json').then((r) => r.json()).then((g) => { reach.grid = g; checkReach(); }).catch(() => {});
+for (const k of ['dx', 'dy']) $(k).addEventListener('input', checkReach);
 for (const el of $('source').children) el.addEventListener('click', () => setSource(el.dataset.v));
+
+// main view <-> control page (remembered per tab)
+function setTab(v) {
+  document.body.classList.toggle('ctlv', v === 'ctl');
+  for (const el of $('tabs').children) el.classList.toggle('on', el.dataset.v === v);
+  try { sessionStorage.setItem('jax_tab', v); } catch (e) { /* private mode */ }
+  if (v === 'main') view3d.update && st && view3d.update(st);
+  else showCtl();
+}
+for (const el of $('tabs').children) el.addEventListener('click', () => setTab(el.dataset.v));
+initCtl(send, () => st);
+try { setTab(sessionStorage.getItem('jax_tab') || 'main'); } catch (e) { setTab('main'); }
 
 function setSource(v) {
   source = v;
@@ -95,6 +151,21 @@ const num = (v, d) => {                 // typographic minus; no "-0.0"
 };
 function dot(el, cls) { el.querySelector('i').className = cls; }
 
+// the real robot's next step, in words (header): stack -> can0/can_node -> Init -> marker
+function nextStep(s) {
+  const sk = s.host && s.host.stack, c0 = s.host && s.host.can0, can = s.can;
+  if (sk && sk.state === 'stopped') return ['스택 꺼짐 → 제어 탭: 스택 켜기', 'bad'];
+  if (c0 && (!c0.exists || !c0.up)) return ['can0 꺼짐 → 제어 탭: can0 올리기', 'bad'];
+  if ((sk && (sk.missing || []).includes('can_node')) || s.stale.can) return ['can_node 없음 → 제어 탭: 다시 켜기', 'bad'];
+  const fb = s.ctl_stale && !s.ctl_stale.fb ? s.ak45_fb || [] : [];
+  const deaf = fb.filter((r) => r.age === null || r.cur === null).map((r) => r.id);
+  if (deaf.length) return [`AK45 ${deaf.join(', ')} 피드백 없음 → 모터 전원·CAN 선 확인 (Init 안 됨)`, 'bad'];
+  if (can.estop) return ['STOP 상태 → Init 으로 풀기', 'bad'];
+  if (!can.armed) return ['Init 필요 (CAN 노랑 = AK45 arm 전)', ''];
+  if (!s.camera) return ['카메라 영상 없음', 'bad'];
+  return ['준비됨', 'ok'];
+}
+
 function render(s) {
   st = s;
   const real = s.mode !== 'SIM';
@@ -112,6 +183,17 @@ function render(s) {
   if (g.running) lastStage = g.stage;
   dot($('d-grasp'), g.running ? 'warn' : !g.last ? '' : g.last.success ? 'ok'
     : g.last.stage === 'canceled' ? 'warn' : 'bad');
+  // what each dot means (hover) and the one next step, in words
+  mode.title = real ? '실물 로봇 모드 — 노랑은 "실제 로봇" 표시 (고장 아님)' : 'MuJoCo 시뮬';
+  const notArmed = Object.values(can.motors || {}).some((b) => b === 'NotArmed' || b === 'NeedsRearm');
+  $('d-can').title = s.stale.can || can.level === 'none' ? 'can_node 응답 없음'
+    : can.level === 'error' ? 'CAN 오류 (버스·모터)' : can.level === 'warn'
+      ? (notArmed ? 'AK45 가 아직 arm 안 됨 — Init 하면 초록' : 'CAN 경고 (제어 탭 AK45 표)') : 'CAN 정상';
+  $('d-armed').title = s.stale.can ? '' : can.estop ? 'STOP 상태 (풀기: Init)' : can.armed ? 'armed' : 'arm 안 됨 — Init 필요';
+  $('d-grasp').title = g.running ? `잡는 중: ${g.stage}` : g.last ? `마지막 잡기: ${g.last.message}` : '';
+  const [hint, hcls] = real ? nextStep(s) : ['', ''];
+  $('hint').textContent = hint;
+  $('hint').className = 'hint ' + hcls;
 
   const armed = !s.stale.can && can.armed && !can.estop;
   const mark = $('init-mark');
@@ -145,6 +227,19 @@ function render(s) {
     sm.className = s.stale.can || !blk ? '' : blk === 'None' ? 'ok'
       : blk === 'NotArmed' ? '' : blk === 'NeedsRearm' ? 'warn' : 'bad';
     sm.title = blk || '';
+    // status line from can_node (/can/status + /can/ak45/feedback): there before Init, when the angle is not
+    const fb = !s.ctl_stale.fb && (s.ak45_fb || []).find((r) => r.id === i + 1);
+    const [txt, cls] = s.stale.can ? ['can_node 없음', 'bad'] : AK_BLOCK[blk] || [blk || '상태 없음', 'bad'];
+    const parts = [`<b class="${cls}">${txt}</b>`];
+    if (fb) {                                       // pos / cur are null without feedback (NaN from can_node)
+      if (fb.err) parts.push(`<b class="bad">에러 ${fb.err}</b>`);
+      if (fb.age === null || fb.cur === null) parts.push('<b class="bad">피드백 없음 (AK45 전원·CAN 선)</b>');
+      else {
+        if (fb.age > 0.2) parts.push('<b class="bad">피드백 끊김</b>');
+        parts.push(`<b class="${fb.temp >= 75 ? 'warn' : ''}">${fb.temp}°C</b>`, `${fb.cur.toFixed(2)} A`);
+      }
+    }
+    tile.querySelector('.d').innerHTML = parts.join(' · ');
   }
   const p = $('pressure');
   p.classList.toggle('grip', s.grip);
@@ -162,6 +257,7 @@ function render(s) {
     : (s.camera ? '<span style="color:var(--dim)">●</span>' : '');
   drawOverlay(s);
   view3d.update(s);
+  if (s.host) renderCtl(s, busy);
 }
 
 // ------------------------------------------------------------------ overlay: cube top faces on the image

@@ -433,6 +433,39 @@ ip -details -statistics link show can0                # state ERROR-ACTIVE, bitr
 - 컨테이너 안에서 장치 확인: `docker compose -f docker/compose.yaml run --rm robot rs-enumerate-devices -s` → `Intel RealSense D415`, 일련번호, 펌웨어, `USB Type 3.x` 한 줄(librealsense2 도구, 이미지에 있음).
 - 꽂았는데도 드라이버가 `No RealSense devices were found!`를 계속 내면: USB 3 포트·케이블, `ls /dev/video*`(호스트), 그래도 안 되면 compose `robot`에 `privileged: true`를 임시로 넣어 본다(그러면 원인은 장치 권한이다).
 
+- **USB 2로 잡히면**(`lsusb -t`에 480M, 2026-11-29 실물 D415가 그랬다): USB 2에서 D415는 848×480×30을 내놓지 않는다. 드라이버는 **실패하지 않고** `Given value, 848,480,30 is invalid`만 남긴 뒤 기본값 640×480@**15**로 연다(`robot.launch.py` 기본값이 그렇게 된다). USB 3 포트·케이블이 먼저이고, 그때까지는 `color_profile:=640,480,30 depth_profile:=640,480,30`. `camera_check`(아래)가 실제로 열린 프로필을 알려 준다.
+
+**카메라만 확인** (`camera.launch.py` + `camera_check`, CAN·모터 없음):
+
+장착 자세를 아직 모를 때의 확인이다. `camera.launch.py`는 RealSense 드라이버 + robot_state_publisher(TF) + vision_node만 띄운다. can_node·장치 노드·init·robot service는 없다. `robot.launch.py`(또는 웹의 스택 켜기)와 **같이 띄우지 않는다**(드라이버 둘이 장치를 다툰다).
+```bash
+mkdir -p /tmp/camera
+P="color_profile:=640,480,30 depth_profile:=640,480,30"      # USB 2. USB 3이면 P=""
+docker compose -f docker/compose.yaml run --rm robot bash -c \
+  "source /build/install/setup.bash && ros2 launch jax_bringup camera.launch.py $P"
+# 다른 창 (같은 프로필을 camera_check에도; USB 3이면 두 --*-profile을 뺀다)
+docker compose -f docker/compose.yaml run --rm -v /tmp/camera:/out robot bash -c \
+  "source /build/install/setup.bash && ros2 run jax_vision camera_check --out /out --png \
+   --color-profile 640,480,30 --depth-profile 640,480,30"
+```
+- `camera_check`는 읽기만 한다: 10 s(`--duration`) 동안 받아서 표를 찍고 `--out`에 `camera_check.json`(`--png`면 주석 단 영상 한 장, `--npz`면 그 프레임의 원본 컬러·뎁스·K)을 남긴다. 종료 코드 0 = 필수 항목이 모두 PASS/WARN, 1 = 아님. 마커 ID·사전·크기: `--marker-id`, `--marker-dictionary`, `--marker-size`(런치의 `marker_id:=`·`marker_dictionary:=`와 같게). 컨테이너의 SHM 프로필(`JAX_SHM_PROFILES_FILE`)을 vision_node처럼 스스로 고른다: UDP 기본 프로필이나 프로필 없이 재면 프레임이 빠져 **카메라가 아니라 전송을 재게 된다**.
+- 항목: 장치(모델·일련번호·펌웨어·IMU 유무), USB(2면 WARN), 요청한 프로필과 열린 프로필(다르면 WARN), 컬러·정렬 뎁스·camera_info·짝의 주기(≥ 25 Hz, 도착 간격 p95·최대), 크기, 인코딩, `frame_id`, K, 왜곡, 뎁스 비율·거리 범위, 마커(검출률, px, 보는 각도, 뎁스 비율, 카메라 좌표 중심, 뎁스로 잰 변 길이, 책상 평면 위 높이), 기울기, `/vision/cube`(참고).
+- **장착 자세가 필요 없다**: 마커는 카메라 좌표와 뎁스의 책상 평면으로만 판정한다. `/vision/cube`는 TF(임시 장착 자세)를 거친 높이·범위 문턱 때문에 마커가 완벽히 보여도 `valid=false`일 수 있어 합격 기준이 아니다. 그 줄에는 vision_node가 남긴 거부 이유(`/rosout`)를 그대로 옮긴다: "marker too high …"면 **노드가 마커를 알아본 것**이고, 아무 말이 없으면 못 본 것이다.
+- 설정한 ID가 안 보이면 흔한 사전 10개를 훑어 무엇이 보이는지 쓴다(`configured ID 0 not seen, ID 1 of DICT_4X4_50 seen instead`). 몇 프레임에만 나온 것은 "likely a false decode"(포스터 같은 무늬)다.
+- `marker height`는 큐브 윗면(책상 위 50 mm ± 10 mm)을 기대한다. 마커 종이를 책상에 놓았으면 `--marker-height 0`.
+
+**카메라 기울기** (`camera_check`의 `tilt` 줄, `jax_vision.tilt`) — **값이 어디서 오는가**:
+
+| 값 | 출처 | 조건·한계 |
+|---|---|---|
+| 피치·롤 | **정렬 뎁스의 책상 평면**(RANSAC + 최소제곱). IMU가 아니다 | 책상이 수평이라고 본다. 벽도 평면이라서 마커가 그 평면 위 기대 높이(50 mm ± 10 mm)에 있을 때만 책상으로 친다. 아니면 N/A |
+| 책상 위 카메라 높이 | 같은 평면 | 뎁스 배율·내부 파라미터를 따른다 |
+| IMU | **없음**. D415에는 IMU가 없다(`tilt (imu)`는 늘 N/A) | IMU가 있는 기종이어도 camera_check는 읽지 않는다. 드라이버 4.59는 `publish_tf: false`(우리 설정)면 `~/extrinsics/depth_to_accel`을 채우지 않으므로, IMU를 쓰려면 그것부터 풀어야 한다(추측 금지) |
+| yaw, x, y, z | **재지 않는다**(평면으로는 알 수 없다) | 출력 줄은 지금 TF의 값을 그대로 둔다 |
+
+- 끝에 나오는 `export JAX_XACRO_ARGS="camera_mount:=custom …"`은 **지금 TF의 위치와 yaw + 잰 피치·롤**이다. 실행 중에 적용하는 것은 없다: 사람이 보고 export한 뒤 다시 띄운다. 이 줄로 만든 모델의 기울기가 잰 값과 0.1° 안인지는 `jax_vision/test/test_tilt.py`가 확인한다.
+- **손에 든 카메라의 기울기는 장착 보정이 아니다.** 재는 동안 움직였으면(퍼짐 > 0.5°) 줄을 내지 않는다. TF와 2° 넘게 다르면 `tilt vs TF`가 WARN이다. 지금 TF는 실물에 없는 임시 자리(TODO #3)라서 **차이가 나는 것이 정상**이다(합격 조건이 아님).
+
 **스택:**
 ```bash
 docker compose -f docker/compose.yaml run --rm robot bash -c \
@@ -443,7 +476,9 @@ docker compose -f docker/compose.yaml run --rm robot bash -c \
 | 인자 | 기본 | 뜻 |
 |---|---|---|
 | `camera` | `true` | `false`면 드라이버 없이(잡기는 `cube_source: manual`) |
-| `color_profile` | `848,480,30` | 컬러 너비,높이,fps. `1280,720,30`이면 마커가 약 1.5배(vision_node는 `camera_info`의 K를 쓴다). 뎁스는 848×480×30 고정, 정렬 뎁스는 컬러 크기를 따른다 |
+| `color_profile` | `848,480,30` | 컬러 너비,높이,fps. `1280,720,30`이면 마커가 약 1.5배(vision_node는 `camera_info`의 K를 쓴다). 정렬 뎁스는 컬러 크기를 따른다. USB 2에서는 `640,480,30` |
+| `depth_profile` | `848,480,30` | 뎁스 너비,높이,fps. USB 2에서는 `640,480,30` |
+| `marker_id`, `marker_dictionary` | `0`, `DICT_4X4_50` | vision_node가 찾는 마커(`vision.launch.py` 인자라 `sim`·`robot`·`camera` 런치에 모두 통한다; TODO #12) |
 | `can_interface` | `can0` | `vcan0`이면 로봇 없이 시험 삼아 |
 | `xacro_args` | env `JAX_XACRO_ARGS` | 카메라 장착 자세(아래). 보통은 env로 준다 |
 | `rviz` | `false` | RViz2 |
@@ -467,3 +502,22 @@ docker compose -f docker/compose.yaml up web       # 다른 창, 같은 env: 3D 
 - 장착 인자는 **프레임만 옮긴다**. 실물의 내부 파라미터(fx, fy, cx, cy)는 드라이버 `camera_info`(장치에 저장된 보정값)이고 vision_node가 그것을 쓴다.
 - 런치 인자 `xacro_args:=...`는 한 번 보기용이다: 그때 sim_node·web_node는 env를 따른다. sim_node 파라미터(`camera_pitch_deg` 등)도 env 위에 덮어쓰며, env와 다르면 경고한다.
 - 확인: `ros2 run tf2_ros tf2_echo base_link camera_color_optical_frame`, 시뮬은 `/sim/status`의 `camera_xyz`·`camera_rot`(그리는 카메라, base_link 기준).
+
+### 11.1 웹 하나로 실물 돌리기 (이 PC 네이티브, Docker 없이)
+
+빌드(`colcon build`)가 끝난 뒤 터미널에서 한 번:
+
+```bash
+scripts/web.sh                     # web_node (http://localhost:8080). 이미 켜져 있으면 주소만 알려 줌
+scripts/web.sh --autostart on      # 로그인하면 자동으로 켜짐 (끄기: --autostart off; 로그 ~/.ros/jax_web/web.log)
+```
+
+나머지는 브라우저의 **제어** 탭에서:
+
+1. **can0 올리기**: 1 Mbit/s·txqueuelen 1000. 비밀번호 창(pkexec)이 뜬다. 손으로 올려 txqueuelen이 10이면 버튼이 "txqueuelen 1000 으로"가 된다.
+2. **스택 켜기**: `robot.launch.py`의 노드 10개(can_node, TF, 카메라, vision, ak45·finger·servo, init·robot service, joint_states)를 띄운다. 노드마다 초록/빨강으로 보인다. **can0이 꺼진 채로 켜면 can_node만 바로 죽는다**: can0을 올린 뒤 **다시 켜기**. 터미널에서 띄운 스택도 여기서 끄거나 다시 켤 수 있다(Ctrl-C처럼).
+3. **Init**: 팔을 늘어뜨린 자세로. 카메라 장착 위치(§11 `JAX_XACRO_ARGS`)를 아직 안 정해 `table not seen`이 나면 "책상 높이 확인 건너뛰기"를 켜고 다시. AK45가 "정상 (armed)"이 되면 수동 제어·잡기가 된다.
+
+- web_node를 꺼도 스택은 계속 돈다(끄면 can_node가 멈춰 팔이 떨어지므로). 다시 켠 web_node가 그 스택을 찾는다.
+- 자동 켜기는 셸 설정을 읽지 않는다: `ROS_DOMAIN_ID`·`JAX_XACRO_ARGS`는 `~/.config/jax/web.env`에 `export ...`로 둔다.
+- 스택을 터미널에서 직접 띄울 때는 venv(onnxruntime 등)가 `PYTHONPATH`에 있어야 한다: 없으면 robot_service가 `No module named 'onnxruntime'`으로 죽는다. 페이지에서 켜면 `scripts/web.sh`가 넣어 둔 환경을 쓴다.

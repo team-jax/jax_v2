@@ -8,6 +8,9 @@ measurable difference here), ~22 % with one video viewer (the colour image is su
   GET /video.mjpg   colour camera, 640x360 JPEG, <= 15 fps (a grey frame while there is no camera)
   GET /scene.json   the table box (jax_sim.world) and cube size, base_link
   GET /ws           state out at 15 Hz ({"type": "state", ...}); commands in; {"type": "reply", ...} out
+Control page (2026-11-29): can0 status and bring-up, the robot stack (robot.launch.py) started / stopped from the page
+(jax_web.stack, parameters manage_stack and stack_camera), one joint by hand (/ak45|finger|servo/command; the device
+nodes apply limits and signs, can_node refuses before /init), AK45 feedback, raw pressure and command results.
 Commands pass jax_web.commands.CommandGate first (whitelist, SIM-only ones, one grasp). stop is never queued; the
 others run one at a time. A missing service or action server answers ok=false within REACH_S. The goal of a client
 that has been gone DISCONNECT_CANCEL_S is canceled (the arm holds). The server only observes and forwards: if it
@@ -45,10 +48,12 @@ from visualization_msgs.msg import Marker
 from jax_common.joints import JointTable, default_table_path
 from jax_common.xacro_args import ENV as XACRO_ENV
 from jax_interfaces.action import Grasp
-from jax_interfaces.msg import CubeState, Pressure
+from jax_interfaces.msg import Ak45Feedback, CommandResult, CubeState, Pressure, PressureRaw
 from jax_interfaces.srv import Init, SimReset
 from jax_robot.grasp_logic import base_to_doc, doc_to_base
-from jax_web.commands import CommandGate
+from jax_web import stack as stack_mod
+from jax_web.reach import Reach
+from jax_web.commands import CONTROL, CommandGate
 from jax_web.state import STALE_S, StateModel
 from jax_web.urdf import build_urdf, mesh_path, parse_xacro_args
 
@@ -64,6 +69,8 @@ CUBE_M = 0.05
 POLL_S = 0.02
 REACH_S = 2.5            # a service / the action server must be there (and answer a goal / a cancel) within this
 REPLY_S = {"stop": 3.0, "reset": 10.0, "init": 30.0}   # once reached: /init measures for several seconds
+HOST_POLL_S = 1.0        # control page: can0 link and stack process status
+CAN_UP_S = 95.0          # pkexec waits for the password dialog
 WS_HEARTBEAT_S = 1.5     # ping every 1.5 s; no pong within 0.75 s -> the client is gone (laptop lid closed)
 PLACEHOLDER_EVERY_S = 0.5
 FIRST_FRAME_GRACE_S = 0.5
@@ -147,6 +154,19 @@ class WebNode(Node):
         self.host = str(self.declare_parameter("host", "0.0.0.0").value)
         xacro_text = str(self.declare_parameter("xacro_args", os.environ.get(XACRO_ENV, "")).value)
         table = JointTable.load(default_table_path())
+        self.manage_stack = bool(self.declare_parameter("manage_stack", True).value)
+        self.stack_camera = bool(self.declare_parameter("stack_camera", True).value)   # the page may choose per start
+        state_dir = os.path.join(os.environ.get("ROS_HOME", os.path.expanduser("~/.ros")), "jax_web")
+        os.makedirs(state_dir, exist_ok=True)
+        self.stack = stack_mod.StackProcess(
+            self._stack_cmd(self.stack_camera),
+            os.path.join(state_dir, "stack.log"), os.path.join(state_dir, "stack.pid"),
+            env=stack_mod.stack_env(os.environ))      # UDP for the stack, SHM only for the camera path
+        try:                                  # manual grasp offsets the model accepts (the page checks before 잡기)
+            self.reach = Reach.load()
+        except Exception as e:                # never stop the page for this
+            self.reach = None
+            self.get_logger().warn(f"no reach mask: {e!r}")
         self.lock = threading.Lock()          # StateModel and the latest frame: ROS thread writes, loop reads
         self.state = StateModel([table.by_motor("ak45", i).joint for i in (1, 2, 3, 4)])
         self.frame = None                     # (counter, jpeg bytes), counter increases with each new frame
@@ -176,6 +196,19 @@ class WebNode(Node):
         self.ex = None                        # the executor (main): image subscription changes run in its thread
         sub(CameraInfo, INFO_TOPIC, self._on_camera_info, qos_profile_sensor_data)
         sub(Marker, "/robot/cube_marker", self._on_cube_marker, 10)
+        # control page
+        sub(Ak45Feedback, "/can/ak45/feedback", self._on_feedback_msg, qos_profile_sensor_data)
+        for dev in ("finger", "servo"):
+            sub(JointState, f"/{dev}/state",
+                lambda m: self._with(self.state.on_servo_state, list(m.name), list(m.position), time.monotonic()), 10)
+        sub(PressureRaw, "/can/pressure_raw",
+            lambda m: self._with(self.state.on_pressure_raw, list(m.data), time.monotonic()), 10)
+        for src in ("ak45", "finger", "servo", "can"):
+            sub(CommandResult, f"/{src}/command_result",
+                lambda m, src=src: self._with(self.state.on_command_result, src, m.accepted, list(m.sent_id),
+                                              m.reason, time.monotonic()), 10)
+        self.joint_pub = {dev: self.create_publisher(JointState, f"/{dev}/command", 10)
+                          for dev in ("ak45", "finger", "servo")}
         self.optical_frame = None             # from camera_info: no camera model name in this node
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
@@ -187,7 +220,10 @@ class WebNode(Node):
 
         # asyncio side (loop thread only)
         self.loop = None
-        self.gate = CommandGate()
+        self.gate = CommandGate(joint_table=table)
+        self.joint_rows = [{"joint": j.joint, "name": j.name, "kind": j.kind, "id": j.id,
+                            "dev": "ak45" if j.kind == "ak45" else "finger" if j.id < 6 else "servo",
+                            "lo": j.limit_deg[0], "hi": j.limit_deg[1]} for j in table.joints]
         self.cmd_lock = None
         self.goal = None                      # ClientGoalHandle of the running grasp
         self.cancel_pending = False           # due_cancel fired before the goal was accepted
@@ -213,6 +249,10 @@ class WebNode(Node):
         doc = base_to_doc([p.x, p.y, p.z]) if valid else None
         self._with(self.state.on_vision, valid, None if doc is None else (doc[0], doc[1]), msg.yaw_deg,
                    time.monotonic(), base_xyz=(p.x, p.y, p.z) if valid else None)
+
+    def _on_feedback_msg(self, m):
+        self._with(self.state.on_ak45_feedback, list(m.id), list(m.position_deg), list(m.current_a),
+                   list(m.temperature_c), list(m.error), list(m.age_s), list(m.commandable), time.monotonic())
 
     def _on_camera_info(self, msg):
         self.optical_frame = msg.header.frame_id or None
@@ -332,10 +372,50 @@ class WebNode(Node):
             self._release(msg)
         return ok, msg
 
+    def _send_joint(self, args):
+        m = JointState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.name, m.position = [args["joint"]], [float(args["rad"])]
+        pub = self.joint_pub[args["dev"]]
+        if pub.get_subscription_count() < 1:
+            return False, f"/{args['dev']}/command: no subscriber ({args['dev']}_node not running)"
+        pub.publish(m)
+        return True, f"{args['joint']} -> {math.degrees(args['rad']):.1f} deg sent (see command results)"
+
+    @staticmethod
+    def _stack_cmd(camera):
+        return ["ros2", "launch", "jax_bringup", "robot.launch.py", f"camera:={'true' if camera else 'false'}"]
+
+    async def _control(self, action, args):
+        """can_up / stack_start / stack_stop / stack_restart in a worker thread (they wait for subprocesses).
+        stack_stop and stack_restart also stop a stack started outside the page (a terminal), as Ctrl-C would."""
+        cam = args.get("camera")
+        cmd = self._stack_cmd(self.stack_camera if cam is None else cam)
+        if action == "can_up":
+            run = stack_mod.can_up
+        elif not self.manage_stack:
+            return False, "this web_node does not manage the stack (parameter manage_stack false)"
+        elif action == "stack_start":
+            def run():
+                return self.stack.start(cmd=cmd)
+        elif action == "stack_restart":
+            def run():
+                return self.stack.restart(cmd=cmd)
+        else:
+            run = self.stack.stop
+        try:
+            return await asyncio.wait_for(self.loop.run_in_executor(None, run), CAN_UP_S)
+        except asyncio.TimeoutError:
+            return False, f"{action}: no answer in {CAN_UP_S:g} s"
+
     async def command(self, ws, client_id, cmd):
         name = cmd.get("cmd") if isinstance(cmd, dict) else None
         if name == "stop":                   # never waits behind another command
             ok, msg = await self._call(self.estop, Trigger.Request(), REPLY_S["stop"])
+        elif name in CONTROL:                # checked under the lock, run outside it
+            async with self.cmd_lock:
+                d = self.gate.check(cmd, self.mode(), client_id, time.monotonic())
+            ok, msg = (await self._control(d.action, d.args)) if d.ok else (False, d.reason)
         else:
             async with self.cmd_lock:
                 d = self.gate.check(cmd, self.mode(), client_id, time.monotonic())
@@ -345,7 +425,10 @@ class WebNode(Node):
                     ok, msg = await self._call(self.reset, SimReset.Request(random_cube=True, seed=-1),
                                                REPLY_S["reset"])
                 elif d.action == "init":
-                    ok, msg = await self._call(self.init, Init.Request(skip_table_check=False), REPLY_S["init"])
+                    ok, msg = await self._call(self.init, Init.Request(skip_table_check=d.args["skip_table"]),
+                                               REPLY_S["init"])
+                elif d.action == "joint":
+                    ok, msg = self._send_joint(d.args)
                 elif d.action == "grasp":
                     ok, msg = await self._grasp(client_id, d.args)
                     if not ok:
@@ -373,6 +456,19 @@ class WebNode(Node):
                 else:
                     self.cancel_pending = True
             await asyncio.sleep(1.0 / CANCEL_CHECK_HZ)
+
+    def _poll_host(self):
+        st = dict(self.stack.status(), camera_default=self.stack_camera) if self.manage_stack else None
+        return stack_mod.can_info(), st
+
+    async def _host_loop(self):
+        while not self.stopping:
+            try:
+                can0, st = await self.loop.run_in_executor(None, self._poll_host)
+                self._with(self.state.on_host, can0, st)
+            except Exception as e:             # never stop the page for this
+                self.get_logger().error(f"host status: {e!r}", throttle_duration_sec=10.0)
+            await asyncio.sleep(HOST_POLL_S)
 
     async def _tf_loop(self):
         while not self.stopping:
@@ -433,6 +529,28 @@ class WebNode(Node):
         return web.json_response({"table": {"center": [float(v) for v in doc_to_base(TABLE_CENTER)],
                                             "half": [float(v) for v in half]},
                                   "cube_m": 2.0 * float(CUBE_HALF)})
+
+    async def reach_grid(self, request):
+        """reach_mask_v65 for the manual panel's map (README 10)."""
+        if self.reach is None:
+            raise web.HTTPServiceUnavailable(text="no reach mask (jax_policy deploy tables)")
+        return web.json_response(self.reach.grid())
+
+    async def reachable(self, request):
+        """Would robot_service accept a manual cube at offset (dx, dy) m? The same check (Tables.reachable)."""
+        if self.reach is None:
+            raise web.HTTPServiceUnavailable(text="no reach mask (jax_policy deploy tables)")
+        try:
+            dx, dy = float(request.query["dx"]), float(request.query["dy"])
+        except (KeyError, ValueError):
+            raise web.HTTPBadRequest(text="dx and dy: numbers (m)")
+        if not (math.isfinite(dx) and math.isfinite(dy)):
+            raise web.HTTPBadRequest(text="dx and dy: finite numbers (m)")
+        return web.json_response({"dx": dx, "dy": dy, "ok": self.reach.check(dx, dy)})
+
+    async def joints(self, request):
+        """The joint table for the control page's manual sliders (effective limits, robot degrees)."""
+        return web.json_response({"joints": self.joint_rows})
 
     async def mesh(self, request):
         p = mesh_path(request.match_info["pkg"], request.match_info["path"])
@@ -506,6 +624,9 @@ class WebNode(Node):
             app.router.add_static("/static/", self.static_dir(), show_index=False)
         app.router.add_get("/robot.urdf", self.robot_urdf)
         app.router.add_get("/scene.json", self.scene)
+        app.router.add_get("/joints.json", self.joints)
+        app.router.add_get("/reach.json", self.reach_grid)
+        app.router.add_get("/reachable", self.reachable)
         app.router.add_get("/meshes/{pkg}/{path:.+}", self.mesh)
         app.router.add_get("/video.mjpg", self.video)
         app.router.add_get("/ws", self.websocket)
@@ -521,7 +642,8 @@ class WebNode(Node):
         await runner.setup()
         await web.TCPSite(runner, self.host, self.port).start()
         self.get_logger().info(f"web_node on http://{self.host}:{self.port}")
-        periodic = [self._spawn(self._state_loop()), self._spawn(self._cancel_loop()), self._spawn(self._tf_loop())]
+        periodic = [self._spawn(self._state_loop()), self._spawn(self._cancel_loop()), self._spawn(self._tf_loop()),
+                    self._spawn(self._host_loop())]
         await done.wait()
         self.stopping = True
         for t in periodic:

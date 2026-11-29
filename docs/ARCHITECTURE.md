@@ -101,19 +101,22 @@ v1 대비 고칠 점 (`can_node`에 반영):
 3. 실제로 있는 ID(AK45 1–4)에만 보낸다. v1은 종료할 때 ID 1–6에 브레이크를 보냈다.
 4. 버스 에러 프레임을 받아서 bus-off, error-passive, ACK 에러를 감시한다(v1 `ak45_can`과 같다).
 
-### 4.1 서보 번호 [요구: v1 표 그대로, 2026-11-26]
+### 4.1 서보 번호 [서보 0~5는 실물 배선, 2026-11-22/28 / 6~9는 v1 표 2026-11-26]
 
 | 서보 번호 | v1 이름 | 모델(Isaac) 관절 | 담당 노드 |
 |---|---|---|---|
-| 0, 1 | F1_1, F1_2 | 7, 10 (손가락 1 첫·둘째 마디) | finger_node |
-| 2, 3 | F2_1, F2_2 | 8, 11 (손가락 2) | finger_node |
-| 4, 5 | F3_1, F3_2 | 12, 13 (엄지) | finger_node |
+| 0 | F1_1 | 7 (가운데 첫 마디) | finger_node |
+| 1 | F2_1 | 8 (옆 첫 마디) | finger_node |
+| 2 | F3_1 | 12 (엄지 첫 마디) | finger_node |
+| 3 | F1_2 | 10 (가운데 끝 마디) | finger_node |
+| 4 | F2_2 | 11 (옆 끝 마디) | finger_node |
+| 5 | F3_2 | 13 (엄지 끝 마디) | finger_node |
 | 6 | F_ROT | 9 (RotationBody, MG90S) | servo_node |
 | 7 | W_X | 6 (손 비틀기, MG996R) | servo_node |
 | 8 | W_YAW | 5 (손목 피치, 20 kgf·cm) | servo_node |
 | 9 | W_PITCH | 4 (아래팔 롤, 40 kgf·cm) | servo_node |
 
-- 근거: v1 `calibration.json`(팀 이름 = 자식 링크 기준)을 모델 README 5.1의 대응표로 옮겼다.
+- 근거: 서보 0~5는 실물 배선(사용자 확인 2026-11-22, 11-28). 엄지 = URDF Finger_3, 가운데 = Finger_1, 옆 = Finger_2는 가정(A3에서 확인). 서보 6~9는 v1 `calibration.json`(팀 이름 = 자식 링크 기준)을 모델 README 5.1의 대응표로 옮긴 것.
 - 실물 첫 시험 때 서보 번호마다 작은 각도를 보내 축이 맞는지 확인한다(모델 README 13.16).
 
 ### 4.2 AK45 번호 [요구: v1 표 그대로, 2026-11-26]
@@ -125,16 +128,21 @@ v1 대비 고칠 점 (`can_node`에 반영):
 | 3 | upper_arm_roll | 2 어깨 요 |
 | 4 | elbow | 3 팔꿈치 |
 
-### 4.3 회전 방향(부호)과 영점 [요구: v1 참고, 2026-11-26]
+### 4.3 회전 방향(부호)과 영점 [요구: v1 참고 2026-11-26, 실물 A3 2026-11-28]
 
-부호는 v1 `arm_control/calibration.json` 값을 그대로 `src/jax_common/config/joints.yaml`에 옮긴다.
+값은 `src/jax_common/config/joints.yaml`. 처음엔 v1 `arm_control/calibration.json` 값(전부 +1, 영점 90°)이었고, 실물 A3 로 확인한 것만 바꿨다.
 
 | 모터 | 관절 (Isaac) | sign (v1) | 영점 |
 |---|---|---|---|
-| AK45 1–4 | 0–3 | 전부 +1 | 프리셋 (init이 실행 중에 잼) |
-| 서보 0–9 | 4–13 | 전부 +1 | v1 `zero_deg` = 90° (전부) |
+| AK45 1, 3, 4 | 0, 2, 3 | +1 (실물 A3 확인 2026-11-28) | 프리셋 (init이 실행 중에 잼) |
+| AK45 2 | 1 | **−1** (실물 A3 2026-11-28: +1 이면 모델과 반대) | 프리셋 |
+| 서보 0–2 (손가락 첫 마디) | 7, 8, 12 | +1 (방향 맞음) | 90° (v1, 실측 예정) |
+| 서보 3–5 (손가락 둘째 마디) | 10, 11, 13 | +1 (방향 맞음) | **0°** (서보 0° = 곧게, 실측 2026-11-28) |
+| 서보 6 (F_ROT) | 9 | +1 (방향 맞음) | 175° |
+| 서보 7–9 (손목) | 6, 5, 4 | +1 (미확인) | 90° (미확인) |
 
-- v1 값은 전부 `verified: false`다. 실물 확인은 [TODO](TODO.md)에 있다.
+- **AK45_3 은 +1 이 맞았다** — v1 실측(시뮬 규약) −1 과 다르다. v1 과 jax_v2 의 부호 규약이 달라 v1 값은 옮기지 않는다.
+- 손목 7~9 (A3 2026-11-28): 9 는 + 에서 손목이 뒤로 꺾이고 8 은 오른쪽으로 꺾인다(모델은 9 = 아래팔 롤, 8 = 손목 피치) → 영점 문제로 보고 미확인, 7 은 안 움직임(배선 확인 중). [TODO](TODO.md) #6–8.
 
 ---
 
@@ -214,6 +222,8 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - 무효 규칙(`valid=false`, position 0, confidence 0, 지난 값을 내지 않음): 마커 못 봄(가려짐 포함), 꼭짓점이 화면 가장자리 4 px 안, ID 0 마커가 둘 이상, 마커 안쪽 뎁스가 절반 미만, 되투영한 변이 사양 ±20 % 밖, 마커 중심이 책상 윗면 + 25 mm 아래 또는 + 0.30 m 위(가짜 마커·바닥 반사), 큐브 중심이 놓는 범위(README 10) + 5 cm 밖, 기울기 13° 초과(손 안에서 기운 큐브는 위치가 25 mm·sin(기울기)만큼 틀어짐), camera_info 또는 TF 없음. 컬러와 뎁스 짝(stamp, slop 20 ms)마다 하나를 내고, `header.stamp`는 컬러 stamp다. `confidence`는 마커 안쪽에서 뎁스가 있는 픽셀 비율이다(확률 아님).
 > - 실행: `ros2 launch jax_vision vision.launch.py`(bringup 연결은 합칠 때). 실물 RealSense 드라이버는 `align_depth.enable:=true`가 필요하다(정렬 뎁스 토픽이 없으면 `/vision/cube`도 없다). 렌즈 왜곡은 무시하고 K만 쓴다(`camera_info.d`가 0이 아니면 한 번 경고).
 > - 전송 주의: 848×480 영상(1.2 MB)은 Fast DDS 기본 공유 메모리 세그먼트(512 KB)보다 커서 UDP로 가고, 호스트가 바쁘면 best-effort 프레임이 무더기로 빠진다(부하 25에서 100장 중 40장 도착). 시험은 `src/jax_vision/test/fastdds_shm.xml`(16 MB 세그먼트)로 막았다. 스택에서는 영상 길(카메라 → vision_node)만 `docker/fastdds_shm.xml`을 쓰고 나머지는 UDP다(§7.1).
+
+> - 카메라만 확인(2026-11-29): `jax_bringup camera.launch.py`(드라이버 + TF + vision_node, CAN 없음; 드라이버 액션은 `jax_bringup.camera` 하나를 `robot.launch.py`와 같이 쓴다) + `ros2 run jax_vision camera_check`(읽기 전용, 표 + JSON). 장착 자세 없이 스트림과 마커를 판정하고, **정렬 뎁스의 책상 평면**으로 카메라 피치·롤을 잰다(`jax_vision.tilt`; IMU가 아니다, D415에는 IMU가 없다). 결과는 사람이 넣을 `JAX_XACRO_ARGS` 한 줄로만 나오고 실행 중인 TF·제어 경로에는 손대지 않는다. 시뮬(TF와 2.3° 다른 자세로 그림)에서 기울기 오차 0.03°. 사용법·출처 표: SETUP §11.
 
 - 입력: RealSense 컬러 + 정렬된 뎁스.
 - 처리: 책상 위 50 mm 큐브를 검출하고 3D 중심과 세로축 각도를 구한다. 카메라 → 로봇 좌표 외부 보정값은 파라미터로 받는다.
@@ -298,8 +308,8 @@ v1 대비 고칠 점 (`can_node`에 반영):
 > - **루프:** 60 Hz 타이머가 `Chain.step()` 한 번 → 14관절 목표를 `/ak45/command`(4), `/finger/command`(6), `/servo/command`(4)로 매 스텝 셋 다 보낸다. 체인 시간은 스텝 수라 타이머가 늦으면 움직임만 느려진다. 좌표: `CubeState`(`base_link`) → 문서 좌표 `p_doc = Rz(−π/2)·p_base + (0, 0.01, −0.005)`; `/sim/truth/cube`는 문서 좌표 그대로. yaw는 ±45°로 접는다.
 > - **송신 확인:** 명령마다 `/{dev}/command_result`가 `accepted=True`이고 `sent_id`가 그 장치의 id 전부(ak45 1–4, finger 0–5, servo 6–9)여야 한다. 아니거나 0.5 s 안에 결과가 없으면 중단.
 > - **큐브 출처:** `vision` — 새 `valid` 프레임은 그 스탬프와 함께, 새 프레임이 없으면 마지막 `valid` 프레임을 원래 스탬프 그대로 다시 넣고, 가장 최근 프레임이 `valid=false`이거나 마지막 `valid` 프레임이 0.5 s보다 오래되면 "못 봄"(`None`). **손에 가려진 동안 메우기**(2026-11-27 사용자 승인, 라이브 시연에서 잡고 드는 동안 마커가 3.5–7 s 가려져 정책이 책상 위 위치를 보고 큐브를 놓침): 손이 쥔 상태(README 7.8: 엄지 + 손가락 1·2 중 하나 ≥ 0.3 N)에서 본 `valid` 프레임마다 `오프셋 = 측정 큐브 − 손끝 중점(보낸 목표 순운동학)`을 잡고, 못 보는 동안 쥐고 있으면 `손끝 중점 + 오프셋`을 측정으로 넣는다(스탬프 = 마지막 프레임 스탬프 + 그 뒤 체인 시간, `missing_steps`는 늘지 않음). 새 `valid` 프레임이 오면 늘 그것을 쓴다. 쥐지 않았거나 오프셋이 없으면 `None`. **쥐기 전에 가려진 경우**(2026-11-27 보완, 코디네이터 결정: 카메라를 거치대에 둔 시연에서 닫히는 손가락이 쥠 0.12 s 전에 마커를 가려 쥔 채 본 프레임이 없었고, 오프셋을 못 잡아 rise 0 → vision 잡기 9번 중 8번 "no lift"; 같은 칸 sim_truth는 2/2): 오프셋이 없을 때 **쥠이 생기는 스텝**에서 `오프셋 = 마지막 valid 프레임 − 그 스텝의 손끝 중점`을 잡는다(큐브는 쥠이 들어 올리기 전까지 마지막으로 본 자리에 있고, 그 뒤 손가락이 그 위로 닫혔다). 세 조건을 모두 만족해야 한다: (a) 카메라가 살아 있음(`valid` 여부와 관계없이 최신 메시지가 0.5 s 이내), (b) 카메라가 도는 중에 마커가 사라짐(그 `valid` 프레임 뒤 0.5 s 안에 `valid=false` 프레임이 옴), (c) 그 프레임이 1.5 s 이내(`GRIP_LATCH_MAX_AGE_S`). 1.5 s의 근거: MuJoCo에서 쥠은 grasp 시작 0.65–0.75 s 뒤에 생기고 압력이 10 Hz라 robot_service는 최대 0.1 s 늦게 본다. 그래서 grasp 시작에 마커가 가려지면 robot_service가 쥠을 보는 시점은 0.6–0.85 s 뒤이고, 1.5 s는 그 약 2배다. 마커가 사라지고 한참 뒤에 생긴 쥠(큐브가 밀려나거나 옮겨진 경우)은 먼 위치를 물려받지 않는다. 조건이 맞지 않으면 `None`이다. 쥠이 생기는 스텝에서만 잡고, 쥔 채 이어지는 스텝에서는 다시 시도하지 않는다(그 사이 손이 큐브를 이미 들었을 수 있다). 스탬프는 기준 프레임부터 센 체인 시간이다. 쥠은 처음 생긴 뒤 0.13 s 안에 1–3스텝 끊겼다가(4칸 중 3칸) 완료까지 유지되며, 끊긴 스텝은 `None`이다. `sim_truth` — `/sim/truth/cube` 최신값(시뮬레이터 전용). `manual` — 기준 (−0.285, 0.26) + (dx, dy), z 0.760; 엄지와 손가락 1·2 중 하나가 0.3 N 이상(README 7.8의 쥠 조건, 손가락 1은 가볍게 닿는 일이 잦다) 된 첫 스텝에 `오프셋 = 큐브 − 손끝 중점(보낸 목표 순운동학)`을 잡고 그 뒤로는 손끝 중점 + 오프셋(손에 붙어 움직인다고 가정, 임시, 카메라 없을 때의 대안, [TODO](TODO.md) #13). manual 스탬프는 체인 시간.
-> - **시작 조건**(어기면 아무것도 보내지 않고 `aborted`): `/can/status` 수신·OK/WARN·`armed=true`·`estop=false`; 0.5 s 이내의 `/ak45/state`; 14관절(AK45 측정, 서보 마지막 보낸 값)이 모두 0에서 3° 이내(늘어뜨린 자세 — 완료 뒤 다시 잡으려면 팔을 늘어뜨리고 `/init`부터); 0.5 s 이내의 `/finger/pressure`; 큐브(`vision`: 0.5 s 이내 `valid`, `sim_truth`: 0.5 s 이내 메시지, `manual`·전부: `reach_mask_v65` 안).
-> - **중단 조건**(그 틱부터 더 보내지 않음 → can_node가 마지막 AK45 목표를 재송신, 서보는 마지막 PWM 유지 = 그 자리 유지): 취소 → `canceled`; `/can/status` ERROR·`estop`·`armed≠true`, 명령 거부·결과 없음(0.5 s), AK45 추종 |측정 − 보낸 목표| > 10°가 0.5 s, 압력 0.5 s 넘게 없음, `ChainError`, raise·settle·push 단계에서 큐브 못 봄 120스텝(2 s) 초과 → `aborted`. grasp·return에서는 가림이 정상이라 체인 자체 시한(10 s / 5 s)에 맡긴다(TODO #9).
+> - **시작 조건**(어기면 아무것도 보내지 않고 `aborted`): `/can/status` 수신·OK/WARN·`armed=true`·`estop=false`; 0.5 s 이내의 `/ak45/state`; 14관절(AK45 측정, 서보 마지막 보낸 값)이 모두 0에서 3° 이내(늘어뜨린 자세 — 완료 뒤 다시 잡으려면 팔을 늘어뜨리고 `/init`부터); 1.2 s 이내의 `/finger/pressure`(§9 #18); 큐브(`vision`: 0.5 s 이내 `valid`, `sim_truth`: 0.5 s 이내 메시지, `manual`·전부: `reach_mask_v65` 안).
+> - **중단 조건**(그 틱부터 더 보내지 않음 → can_node가 마지막 AK45 목표를 재송신, 서보는 마지막 PWM 유지 = 그 자리 유지): 취소 → `canceled`; `/can/status` ERROR·`estop`·`armed≠true`, 명령 거부·결과 없음(0.5 s), AK45 추종 |측정 − 보낸 목표| > 10°가 0.5 s, 압력 1.2 s 넘게 없음(§9 #18), `ChainError`, raise·settle·push 단계에서 큐브 못 봄 120스텝(2 s) 초과 → `aborted`. grasp·return에서는 가림이 정상이라 체인 자체 시한(10 s / 5 s)에 맡긴다(TODO #9).
 > - **사용자 결정(2026-11-27):** ① AK45 송신 누락 허용: `/ak45/command_result`에서 id가 "id N: tx dropped (resend will retry)"로 빠진 경우(can_node가 목표를 저장하고 10 Hz로 재송신)는 모터마다 **연속 3틱까지** 넘기고 4틱째에 중단("ak45 N: tx dropped 4 ticks in a row"). 다른 이유로 빠진 AK45 id, 빠진 손가락·서보 id(재송신 없음)는 바로 중단. ② 추종 감시로 중단할 때만 `/ak45/state`의 **측정 각도로 `/ak45/command` 한 번**을 보내 AK45를 그 자리에 세운 뒤 멈춘다(같은 잠금 안에서 보내 이것이 마지막 명령). 다른 중단(취소, 비상정지, 거부 …)은 마지막 목표 유지 그대로.
 > - **최종 리뷰 수정(2026-11-27):** 결과 콜백이 끝낸 뒤 틱이 한 번 더 보내지 않도록 송신은 실행 잠금 안에서 결과 여부를 확인; 한 번에 하나 잠금은 execute에서 잡음(ACCEPT 뒤 execute가 안 불려도 새지 않음); `/vision/cube`의 `frame_id`가 `base_link`가 아니면 `valid=false`로 봄; 시작할 때 `/can/status`가 1.5 s 이내이고 `ak45_1`–`ak45_4`가 모두 `None`이어야 함; 종료(Ctrl-C) 때 실행 중인 목표를 "shutting down"으로 끝냄.
 > - **실행기(2026-11-27):** 모든 콜백을 rclpy `EventsExecutor`(스레드 하나)로 돌린다. execute 콜백은 async로 실행 종료(`finish()`가 완료하는 Future)를 기다리고, 시작 때 `/can/status` 대기(2 s)도 1회용 타이머로 기다린다. 어디서도 블록하면 안 된다. 전에는 `MultiThreadedExecutor(6)`가 시간 대부분을 파이썬 대기 집합 재구성과 스레드 사이 넘김에 써서, 부하가 있으면 60 Hz 틱이 11–19 Hz(체인 시간/실제 시간 0.20–0.31)로 떨어졌다 → 잡기 시간 초과, 장치 끊김 감지 0.642 s(틱 안에서 검사), 실물 동작 3–5배 느림. vcan 시뮬 sim_truth 잡기 측정(반 코어 = robot_service와 바쁜 루프를 CPU 하나에 고정):
@@ -401,6 +411,10 @@ v1 대비 고칠 점 (`can_node`에 반영):
   - 웹은 관찰과 명령 전달만 한다. 웹이 죽어도 스택은 돈다. 웹 STOP은 편의 기능이고, 비상정지의 최종 수단은 실물 스위치와 `can_node`다. 콜백 하나가 예외를 던져도 ROS 쪽은 계속 돈다(로그만).
   - DDS: 카메라 영상을 받으므로 SHM 프로필(`docker/fastdds_shm.xml`, §7.1). compose `web`은 `network_mode: host`, `ipc: host`, `docker/entrypoint.sh`.
 - 부하(시뮬 스택, 2026-11-28): 브라우저가 없을 때 코어 하나의 약 12 %(초당 약 180개 메시지의 파이썬 콜백), 영상을 보는 브라우저 하나에 약 22 %.
+- **제어 화면** (2026-11-29, 헤더의 관제/제어 전환): 실물 첫 시험에서 쓰던 기능을 웹에 넣었다.
+  - 명령 추가: `can_up`(can0 1 Mbit/s·txqueuelen 1000으로 올림: `sudo -n` → `pkexec`, 안 되면 칠 명령을 답; 손으로 올려 txqueuelen이 짧은(기본 10) can0은 txqueuelen만 1000으로), `stack_start`/`stack_stop`/`stack_restart`(`ros2 launch jax_bringup robot.launch.py camera:=<페이지의 '카메라 포함', 기본 stack_camera>`를 새 프로세스 그룹으로; 끄기는 launch에 SIGINT → SIGTERM(launch가 노드마다 한 번씩 넘김; 그룹 전체에도 보내면 노드가 두 번 받아 robot_service가 종료 중 abort, 2026-11-29) → 그룹에 SIGKILL; 터미널에서 띄운 스택(`external`)도 끄기·다시 켜기로 같은 식으로 끔(Ctrl-C처럼); 상태에 launch 노드 10개 각각의 실행 여부와 camera:=false 여부; 로그·pid는 `$ROS_HOME/jax_web/`; 다른 곳에서 띄운 스택은 `external`로 보이고 두 번 띄우지 않음; 스택이 켜져 있는데 `can_node`·`init_service`·`robot_service` 중 없는 것은 `missing`으로 보임(launch는 노드 하나가 죽어도 계속 돎: can0이 꺼진 채 띄우면 can_node만 바로 죽음, 2026-11-29); web_node가 꺼져도 스택은 그대로; 파라미터 `manage_stack`), 수동 잡기 오프셋은 페이지가 먼저 묻는다: `GET /reach.json`(reach_mask_v65 지도), `GET /reachable?dx=&dy=`(robot_service와 같은 `Tables.reachable`; 범위 밖이면 잡기를 보내지 않음, 2026-11-29). `init`은 선택 `skip_table`(카메라 장착 위치가 아직 없어 `table not seen`일 때 책상 높이 확인 없이; 페이지 체크박스, 기본 확인함), `joint`(관절 하나, 로봇 각도 °: `joints.yaml`의 실효 한계 밖은 거부·자르지 않음 → `/ak45|finger|servo/command`; 장치 노드·can_node가 다시 검사, Init 전에는 can_node가 막음). 잡기 중에는 `joint`·`stack_*`·`can_up`을 거부, stop은 언제나.
+  - 받는 것 추가: `/can/ak45/feedback`(온도·전류·명령 가능), `/finger/state`·`/servo/state`, `/can/pressure_raw`, `/{ak45,finger,servo,can}/command_result`(최근 8개). HTTP `GET /joints.json`(관절 표). 1 s마다 can0 링크와 스택 상태(`jax_web.stack`).
+  - 화면: 연결(can0·스택·로그), 준비(Init, AK45 표), 모터 수동 제어(14관절 슬라이더 + 보내기, 확인창), 압력(바이트·N, 0x48 이상 초록), 명령 결과.
 
 ## 6. 인터페이스 패키지 `jax_interfaces`
 
@@ -430,7 +444,7 @@ action/Grasp.action      string cube_source(vision|sim_truth|manual), float64 dx
 - 추가 패키지: `can-utils`, `ros-jazzy-pinocchio`, `ros-jazzy-diagnostic-updater`, RealSense(`ros-jazzy-librealsense2`, `ros-jazzy-realsense2-camera`), pip `onnxruntime`
 - 실행 옵션:
   - `--network host`: 호스트의 `can0`이 보이고, ROS DDS도 같은 네트워크로 쓴다.
-  - RealSense: compose `robot` 서비스(dev + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`, `c 189:* rmw`). ROS apt의 librealsense2 2.59는 커널 V4L2 백엔드라 `/dev/video*`(81)와 `/dev/bus/usb`(189)가 둘 다 필요하다. 바인드라서 나중에 꽂거나 리셋으로 다시 잡힌 장치도 보인다. 드라이버는 `robot.launch.py`의 `realsense2_camera_node`(SETUP §11).
+  - RealSense: compose `robot` 서비스(dev + 호스트 `/dev` 바인드 + `device_cgroup_rules` `c 81:* rmw`, `c 189:* rmw`). ROS apt의 librealsense2 2.59는 커널 V4L2 백엔드라 `/dev/video*`(81)와 `/dev/bus/usb`(189)가 둘 다 필요하다. 바인드라서 나중에 꽂거나 리셋으로 다시 잡힌 장치도 보인다. 드라이버는 `robot.launch.py`·`camera.launch.py`의 `realsense2_camera_node`(`jax_bringup.camera`, SETUP §11).
   - `can0` 설정(`ip link set can0 up type can bitrate 1000000`)은 **호스트**에서 한다. 컨테이너에 NET_ADMIN을 주지 않는다.
 - 레포 구성:
 
@@ -477,7 +491,7 @@ docs/ARCHITECTURE.md
 ### 7.1 DDS 전송 (Fast DDS 2.14) [결정 2026-11-27]
 
 - **기본은 UDPv4만 쓴다**(`docker/fastdds_udp.xml`, compose의 `FASTRTPS_DEFAULT_PROFILES_FILE`, dev·test 컨테이너).
-- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 실물에서는 `robot.launch.py`의 RealSense 드라이버)과 받는 쪽(vision_node). vision_node는 `jax_vision/launch/vision.launch.py`가, RealSense 드라이버는 `robot.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
+- **공유 메모리(SHM)는 카메라 영상 길에만 쓴다**(`docker/fastdds_shm.xml`, 16 MB 세그먼트): 영상을 내는 쪽(sim 컨테이너의 sim_node, 실물에서는 `robot.launch.py`·`camera.launch.py`의 RealSense 드라이버)과 받는 쪽(vision_node, `camera_check`). vision_node는 `jax_vision/launch/vision.launch.py`가, RealSense 드라이버는 `robot.launch.py`가 `JAX_SHM_PROFILES_FILE`(compose가 넣음)을 `additional_env`로 준다. 두 프로필을 가진 참가자끼리는 1.2 MB 영상을 SHM으로 주고받고, 나머지 짝은 모두 UDP로 말한다. RViz의 영상 표시는 UDP다(바쁠 때 프레임이 빠질 수 있음, 표시만).
 - 시험 컨테이너도 기본은 UDP다. 영상 시험(`jax_vision/test`)은 파일마다 SHM 프로필을 정한다.
 - 이유(데모 2026-11-27, 호스트 네트워크 + ipc host):
   - 새 참가자가 들어올 때(join storm) `can_node`가 DDS 안에서 330–400 ms 멈췄다. 그동안 `/can/ak45/feedback`(타이머)과 `/can/pressure_raw`가 함께 끊겼고, 커널 CAN 기록에서는 버스가 멀쩡했다. 무장 중이면 NoFeedback → NeedsRearm이 된다(잡기 거부 "AK45 1-4 NeedsRearm"). 같은 때 ak45_node도 `__rmw_publish → … → RTPSWriter::send_nts → pthread_mutex_lock`에서 400 ms 멈췄다(py-spy).
@@ -521,5 +535,8 @@ docs/ARCHITECTURE.md
 | 13 | 밀어 넣기 (2026-11-27) | 60스텝 = 1.0 s(`chain.PUSH_MOVE`, README 30스텝). 모터 목표 1 rad/s 제한은 그대로 (§5.5) |
 | 14 | 시뮬 접촉 (2026-11-27) | MuJoCo `noslip_iterations = 10`, 손가락–큐브 condim 4 · torsion 0.005 m · μ 2.0(고무 큐브의 면 접촉) (§5.5) |
 | 15 | AK45 2 회전 방향 (2026-11-28) | `joints.yaml` AK45_2 `sign: -1`. 팀에서 "2번 모터가 실물과 반대"라고 전함(사용자 2026-11-28), 모델 README 5.1(원본 URDF_1109 대비 Isaac 1 = 어깨 롤만 부호 반대)과도 맞는다. 장치 노드와 시뮬레이터가 같은 표를 쓰므로 시뮬 동작은 그대로다. 나머지 모터와 함께 실물에서 확인(HANDOFF A3, TODO #6) |
+| 16 | 서보 0~5 실물 배선 (2026-11-28) | 0 가운데 첫, 1 옆 첫, 2 엄지 첫, 3 가운데 끝, 4 옆 끝, 5 엄지 끝(`joints.yaml`, §4.1). 압력 0x006 바이트 0 가운데, 1 옆, 2 엄지, 3~5 미연결. Finger_1 = 가운데는 가정 |
+| 17 | AK45 온도 상한 (2026-11-28, 사용자) | 60 → **100 °C**: can_node `max_temperature_c` 기본값(넘으면 그 모터 잠금, 재시작까지)과 init_service `MAX_TEMP_C`(넘으면 /init 거부). 사용자 결정 — v1 대시보드는 75 °C 에서 힘을 뺐고 이 모터는 113 °C 기록이 있다. 100 °C 근처까지는 보호가 없으니 온도를 보며 쓴다 |
+| 18 | 압력 시간 제한 (2026-11-28, 사용자) | robot_service `PRESSURE_STALE_S` 0.5 → **1.2 s**: 실물 버스 에러로 STM32 가 0x006 을 0.5~0.7 s 끊음(10 s 에 69/100개, 최대 700 ms, can0 error-passive 1323번) → 잡기가 raise 4 s 에 중단됨. 펌웨어 재전송 대기 최대 1 s 보다 크게. 버스 에러 자체(샘플 포인트 75% → 87.5%, 종단)는 따로 고친다 |
 
 정해지지 않은 것은 [`docs/TODO.md`](TODO.md)로 분리했다.

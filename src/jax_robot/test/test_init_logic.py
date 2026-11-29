@@ -39,8 +39,10 @@ def test_window_errors():
     w[5].error[0] = 7
     assert analyze_window(w)[1] == "motor 1: error 7"
     w = window()
-    w[5].temperature_c[3] = 60
-    assert analyze_window(w)[1] == "motor 4: temperature 60"
+    w[5].temperature_c[3] = 99
+    assert analyze_window(w)[0] is not None          # 99 °C 는 통과 (한계 100, 2026-11-28)
+    w[5].temperature_c[3] = 100
+    assert analyze_window(w)[1] == "motor 4: temperature 100"
 
 
 def test_plan_presets():

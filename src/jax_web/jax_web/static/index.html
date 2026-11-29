@@ -20,6 +20,8 @@
   <span class="dot" id="d-can"><i></i>CAN</span>
   <span class="dot" id="d-armed"><i></i>ARMED</span>
   <span class="dot" id="d-grasp"><i></i>GRASP</span>
+  <span class="hint" id="hint"></span>
+  <div class="seg tabs" id="tabs"><span data-v="main" class="on">관제</span><span data-v="ctl">제어</span></div>
   <button class="estop down" id="stop">STOP</button>
 </header>
 
@@ -42,6 +44,8 @@
       <label>dx<input id="dx" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>dy<input id="dy" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>yaw<input id="yaw" type="number" inputmode="decimal" step="1" min="-45" max="45" value="0"></label>
+      <div class="reach"><canvas id="reach-map" width="155" height="65"></canvas>
+        <span id="reach-ok">모델 학습 범위 (초록): dx −0.14…+0.04, dy −0.30…+0.30 m</span></div>
     </div>
     <button class="b go" id="grasp">잡기</button>
     <button class="b x" id="cancel">취소</button>
@@ -51,11 +55,49 @@
   </aside>
 </main>
 
+<section class="ctl" id="ctl">
+  <div class="card">
+    <h3>연결</h3>
+    <div class="row"><span class="dot" id="c-can"><i></i><span>can0</span></span><small id="c-can-d"></small></div>
+    <button class="b" id="can-up">can0 올리기</button>
+    <div class="row"><span class="dot" id="c-stack"><i></i><span>스택</span></span><small id="c-stack-d"></small></div>
+    <div class="nodes" id="nodes"></div>
+    <div class="three"><button class="b go" id="stack-start">스택 켜기</button><button class="b x" id="stack-restart">다시 켜기</button><button class="b x" id="stack-stop">스택 끄기</button></div>
+    <label class="opt"><input type="checkbox" id="stack-camera" checked> 카메라 포함 (RealSense; 끄면 Init 의 책상 높이 확인이 실패)</label>
+    <pre id="stack-log"></pre>
+  </div>
+  <div class="card">
+    <h3>준비</h3>
+    <button class="b" id="init2">Init <em id="init2-mark"></em></button>
+    <label class="opt"><input type="checkbox" id="skip-table"> 책상 높이 확인 건너뛰기 — 카메라 장착 위치(JAX_XACRO_ARGS)를 아직 안 정해 "table not seen" 이 날 때. 관제 탭 Init 에도 적용</label>
+    <p class="note">팔을 늘어뜨린 자세(모든 관절 0°)로 두고 누릅니다. AK45 프리셋을 재고 arm 한 뒤 서보가 시작 자세로 <b>한 번에 점프</b>합니다. Init 전에는 모터 명령이 can_node 에서 막힙니다.</p>
+    <p class="note">STOP = <code>/can/estop</code>: 새 명령을 막고 마지막 자세를 유지합니다(풀기: Init). 스택을 끄면 AK45 힘이 풀려 <b>팔이 떨어집니다</b>.</p>
+    <h3>AK45</h3>
+    <table class="tbl"><thead><tr><th>모터</th><th>상태</th><th>위치</th><th>전류</th><th>온도</th><th>명령</th></tr></thead><tbody id="fb"></tbody></table>
+  </div>
+  <div class="card wide">
+    <h3>모터 수동 제어 <small>로봇 관절 각도 °, 한계 밖은 거부 · 처음엔 ±2–5° 만</small></h3>
+    <button class="b x" id="sync">지금 자세로 슬라이더 맞추기</button>
+    <div class="jrow head"><span></span><span></span><span></span><span>지금</span><span></span></div>
+    <div id="joints"></div>
+  </div>
+  <div class="card">
+    <h3>압력 <small>/can/pressure_raw · /finger/pressure</small></h3>
+    <div id="pads"></div>
+    <h3>명령 결과</h3>
+    <div id="results"></div>
+  </div>
+  <div class="card c3d">
+    <h3>3D <small>불투명 = 지금 자세 · 파란 반투명 = 슬라이더 목표 (보내기 전)</small></h3>
+    <div class="view robot" id="view3d-ctl"></div>
+  </div>
+</section>
+
 <footer>
-  <div class="m" data-ak="0"><div class="k">AK45 1</div><div class="v"><span>—</span><small>●</small></div></div>
-  <div class="m" data-ak="1"><div class="k">AK45 2</div><div class="v"><span>—</span><small>●</small></div></div>
-  <div class="m" data-ak="2"><div class="k">AK45 3</div><div class="v"><span>—</span><small>●</small></div></div>
-  <div class="m" data-ak="3"><div class="k">AK45 4</div><div class="v"><span>—</span><small>●</small></div></div>
+  <div class="m" data-ak="0"><div class="k">AK45 1</div><div class="v"><span>—</span><small>●</small></div><div class="d"></div></div>
+  <div class="m" data-ak="1"><div class="k">AK45 2</div><div class="v"><span>—</span><small>●</small></div><div class="d"></div></div>
+  <div class="m" data-ak="2"><div class="k">AK45 3</div><div class="v"><span>—</span><small>●</small></div><div class="d"></div></div>
+  <div class="m" data-ak="3"><div class="k">AK45 4</div><div class="v"><span>—</span><small>●</small></div><div class="d"></div></div>
   <div class="m pres"><div class="k">압력</div><div class="p" id="pressure"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
 </footer>
 </body>
