@@ -448,7 +448,7 @@ docker compose -f docker/compose.yaml run --rm -v /tmp/camera:/out robot bash -c
   "source /build/install/setup.bash && ros2 run jax_vision camera_check --out /out --png \
    --color-profile 640,480,30 --depth-profile 640,480,30"
 ```
-- `camera_check`는 읽기만 한다: 10 s(`--duration`) 동안 받아서 표를 찍고 `--out`에 `camera_check.json`(`--png`면 주석 단 영상 한 장)을 남긴다. 종료 코드 0 = 필수 항목이 모두 PASS/WARN, 1 = 아님. 마커 ID·사전·크기: `--marker-id`, `--marker-dictionary`, `--marker-size`(런치의 `marker_id:=`·`marker_dictionary:=`와 같게). 컨테이너의 SHM 프로필(`JAX_SHM_PROFILES_FILE`)을 vision_node처럼 스스로 고른다: UDP 기본 프로필이나 프로필 없이 재면 프레임이 빠져 **카메라가 아니라 전송을 재게 된다**.
+- `camera_check`는 읽기만 한다: 10 s(`--duration`) 동안 받아서 표를 찍고 `--out`에 `camera_check.json`(`--png`면 주석 단 영상 한 장, `--npz`면 그 프레임의 원본 컬러·뎁스·K)을 남긴다. 종료 코드 0 = 필수 항목이 모두 PASS/WARN, 1 = 아님. 마커 ID·사전·크기: `--marker-id`, `--marker-dictionary`, `--marker-size`(런치의 `marker_id:=`·`marker_dictionary:=`와 같게). 컨테이너의 SHM 프로필(`JAX_SHM_PROFILES_FILE`)을 vision_node처럼 스스로 고른다: UDP 기본 프로필이나 프로필 없이 재면 프레임이 빠져 **카메라가 아니라 전송을 재게 된다**.
 - 항목: 장치(모델·일련번호·펌웨어·IMU 유무), USB(2면 WARN), 요청한 프로필과 열린 프로필(다르면 WARN), 컬러·정렬 뎁스·camera_info·짝의 주기(≥ 25 Hz, 도착 간격 p95·최대), 크기, 인코딩, `frame_id`, K, 왜곡, 뎁스 비율·거리 범위, 마커(검출률, px, 보는 각도, 뎁스 비율, 카메라 좌표 중심, 뎁스로 잰 변 길이, 책상 평면 위 높이), 기울기, `/vision/cube`(참고).
 - **장착 자세가 필요 없다**: 마커는 카메라 좌표와 뎁스의 책상 평면으로만 판정한다. `/vision/cube`는 TF(임시 장착 자세)를 거친 높이·범위 문턱 때문에 마커가 완벽히 보여도 `valid=false`일 수 있어 합격 기준이 아니다. 그 줄에는 vision_node가 남긴 거부 이유(`/rosout`)를 그대로 옮긴다: "marker too high …"면 **노드가 마커를 알아본 것**이고, 아무 말이 없으면 못 본 것이다.
 - 설정한 ID가 안 보이면 흔한 사전 10개를 훑어 무엇이 보이는지 쓴다(`configured ID 0 not seen, ID 1 of DICT_4X4_50 seen instead`). 몇 프레임에만 나온 것은 "likely a false decode"(포스터 같은 무늬)다.

@@ -231,6 +231,8 @@ def test_the_nodes_own_words(frame):
     """valid=false alone does not say whether the node saw the marker: its log does."""
     assert "it saw none" in rows(good(frame, cube_valid=0))["/vision/cube"].detail
     said = ["cube not valid: marker too high: 410 mm over the table, maximum 300 mm"]
+    d = rows(good(frame, node_marker="DICT_4X4_50 id 1"))["/vision/cube"].detail
+    assert "looks for DICT_4X4_50 id 1 (NOT what this tool looks for)" in d
     d = rows(good(frame, cube_valid=0, cube_said=said))["/vision/cube"]
     assert d.status == INFO and said[0] in d.detail and "saw none" not in d.detail
 

@@ -126,6 +126,7 @@ class Collected:
     cube_valid: int = 0
     cube_reasons: Counter = field(default_factory=Counter)    # of this tool, with vision_node's functions and TF
     cube_said: list = field(default_factory=list)             # vision_node's own log lines (/rosout) meanwhile
+    node_marker: str = ""                        # what vision_node looks for, "DICT_4X4_50 id 0" ("" = it did not say)
     T_base_opt: np.ndarray | None = None
     T_base_screw: np.ndarray | None = None
     screw_parent: str = ""
@@ -482,12 +483,16 @@ def _tilt_items(c: Collected, cfg: Config):
     return items
 
 
-def _cube_item(c: Collected):
+def _cube_item(c: Collected, cfg: Config):
     """What the node itself made of it. vision_node logs why it rejects a marker it found (throttled to one line per
     5 s) and says nothing about "marker not seen", so valid=false alone does not tell the two apart."""
     if c.cube_n == 0:
         return Item("/vision/cube", INFO, "no messages (vision_node not running?)", required=False)
     text = f"{c.cube_n / c.duration:.1f} Hz, valid {c.cube_valid}/{c.cube_n}"
+    if c.node_marker:
+        text += f", vision_node looks for {c.node_marker}"
+        if c.node_marker != f"{cfg.spec.dictionary} id {cfg.spec.marker_id}":
+            text += " (NOT what this tool looks for)"
     if c.cube_said:
         text += f"; vision_node's log ({len(c.cube_said)} lines, last): {c.cube_said[-1]}"
     elif c.cube_valid == 0:
@@ -505,7 +510,7 @@ def evaluate(c: Collected, cfg: Config) -> list:
     items += _pairs_items(c, cfg) + [_intrinsics_item(c), _depth_item(c)]
     if c.errors:
         items.append(Item("frames", FAIL, f"unreadable: {_counts(c.errors)}"))
-    items += _marker_items(c, cfg) + _tilt_items(c, cfg) + [_cube_item(c)]
+    items += _marker_items(c, cfg) + _tilt_items(c, cfg) + [_cube_item(c, cfg)]
     return items
 
 

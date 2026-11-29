@@ -3,7 +3,7 @@
     ros2 run jax_vision camera_check [--out DIR] [--png] [--color-profile 640,480,30 --depth-profile 640,480,30]
 
 Read-only: it subscribes, asks the driver for its device info and parameters, prints a table, and writes DIR/
-camera_check.json (and camera_check.png). Nothing is published, no parameter is set, nothing touches CAN. Run it beside
+camera_check.json (--png: one annotated frame; --npz: that frame's raw colour, depth and K). Nothing is published, no parameter is set, nothing touches CAN. Run it beside
 `ros2 launch jax_bringup camera.launch.py`. The judgement is jax_vision.check (no camera mount needed), the tilt
 jax_vision.tilt. Exit code: 0 every required row passes, 1 not, 2 bad arguments.
 Against the simulator (a /sim/status publisher) the device rows read N/A, so the exit code is 1 there.
@@ -64,7 +64,7 @@ class CameraCheck(Node):
         self.jobs = queue.Queue(maxsize=2)          # pairs for the worker; full = it is busy, the pair is only counted
         self.last_tilt = -math.inf
         self.unseen, self.unseen_t = [], -math.inf  # grey frames without the marker (dictionary scan)
-        self.shot = None                            # (colour message, Marker) for the PNG; a frame with the marker wins
+        self.shot = None                            # (colour, depth message, Marker): a frame with the marker wins
         for s, topic in ((self.c.color, COLOR_TOPIC), (self.c.depth, DEPTH_TOPIC), (self.c.info, INFO_TOPIC)):
             s.topic = topic
         sub = self.create_subscription
@@ -87,6 +87,7 @@ class CameraCheck(Node):
             self.info_client = self.create_client(DeviceInfo, f"{DRIVER}/device_info")
             self.info_type = DeviceInfo
         self.param_client = self.create_client(GetParameters, f"{DRIVER}/get_parameters")
+        self.vision_client = self.create_client(GetParameters, "/vision_node/get_parameters")
 
     # ---------------------------------------------------------------- subscriptions (executor thread)
     def _count(self, stream, m):
@@ -165,8 +166,8 @@ class CameraCheck(Node):
         if m.reason and now - self.unseen_t >= TILT_EVERY_S and len(self.unseen) < check.SCAN_FRAMES:
             self.unseen_t = now
             self.unseen.append(gray)
-        if self.shot is None or not m.reason or self.shot[1].reason:
-            self.shot = (color, m)
+        if self.shot is None or not m.reason or self.shot[2].reason:
+            self.shot = (color, depth, m)
 
     def _cube_reason(self, m, mm, K) -> str:
         """Why vision_node's detector rejects this pair ("" = it does not): the same functions, the same TF."""
@@ -204,6 +205,11 @@ class CameraCheck(Node):
         p = self._ask(self.param_client, GetParameters.Request(names=list(PROFILE_PARAMS.values())))
         if p is not None:
             c.profiles = {k: v.string_value for k, v in zip(PROFILE_PARAMS, p.values)}
+
+    def ask_vision_node(self):
+        p = self._ask(self.vision_client, GetParameters.Request(names=["marker_dictionary", "marker_id"]), 2.0)
+        if p is not None:
+            self.c.node_marker = f"{p.values[0].string_value} id {p.values[1].integer_value}"
 
     def look_up_tf(self):
         def get(frame):
@@ -289,7 +295,7 @@ def report(c: check.Collected, cfg: check.Config, items, line, note) -> dict:
         "tilt_no_plane": dict(c.tilt_reasons),
         "T_base_optical": None if c.T_base_opt is None else c.T_base_opt.tolist(),
         "jax_xacro_args": line, "jax_xacro_args_note": note,
-        "vision_cube": {"n": c.cube_n, "valid": c.cube_valid, "reasons": dict(c.cube_reasons),
+        "vision_cube": {"node_marker": c.node_marker, "n": c.cube_n, "valid": c.cube_valid, "reasons": dict(c.cube_reasons),
                         "vision_node_log": c.cube_said},
         "frame_errors": dict(c.errors),
     }
@@ -301,6 +307,7 @@ def parse_args(argv):
     p.add_argument("--wait", type=float, default=10.0, help="how long to wait for the first pair (s)")
     p.add_argument("--out", default="/tmp/jax_camera_check", help="folder for camera_check.json / .png")
     p.add_argument("--png", action="store_true", help="also save one annotated colour frame")
+    p.add_argument("--npz", action="store_true", help="also save one raw frame (colour, depth, K), lossless")
     p.add_argument("--min-hz", type=float, default=check.MIN_HZ, help="required rate of the streams and pairs")
     p.add_argument("--color-profile", default="848,480,30", help="the color_profile the launch was given")
     p.add_argument("--depth-profile", default="848,480,30", help="the depth_profile the launch was given")
@@ -349,6 +356,7 @@ def main(args=None):
         node.first_pair.wait(a.wait)
         c.simulator = node.count_publishers("/sim/status") > 0
         node.ask_driver()
+        node.ask_vision_node()
         node.look_up_tf()
         print(f"camera_check: measuring {a.duration:g} s", flush=True)
         node.counting = True
@@ -375,8 +383,12 @@ def main(args=None):
         saved = path
         if a.png and node.shot is not None:
             png = os.path.join(a.out, "camera_check.png")
-            cv2.imwrite(png, annotate(*node.shot, items))
+            cv2.imwrite(png, annotate(node.shot[0], node.shot[2], items))
             saved += f", {png}"
+        if a.npz and node.shot is not None:
+            npz = os.path.join(a.out, "camera_check.npz")
+            np.savez_compressed(npz, color_bgr=image_to_bgr(node.shot[0]), depth=depth_to_mm(node.shot[1]), K=c.K)
+            saved += f", {npz}"
         failed = [i.name for i in items if i.required and i.status not in (check.PASS, check.WARN)]
         print(f"\n{'PASS' if code == 0 else 'NOT PASSED: ' + ', '.join(failed)}\nsaved {saved}", flush=True)
     except KeyboardInterrupt:
