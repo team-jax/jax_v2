@@ -102,14 +102,20 @@ function dot(el, cls) { el.querySelector('i').className = cls; }
 
 export function renderCtl(s, busy) {
   const h = s.host || {}, c0 = h.can0, sk = h.stack;
-  dot($('c-can'), !c0 ? '' : !c0.exists ? 'bad' : c0.up ? (c0.state === 'ERROR-ACTIVE' ? 'ok' : 'warn') : 'bad');
+  const shortQ = !!c0 && c0.up && (c0.qlen ?? 0) < 1000;      // up by hand with the default qlen 10: bursts drop frames
+  dot($('c-can'), !c0 ? '' : !c0.exists ? 'bad' : c0.up ? (c0.state === 'ERROR-ACTIVE' && !shortQ ? 'ok' : 'warn') : 'bad');
   $('c-can-d').textContent = !c0 ? '' : !c0.exists ? '없음 (USB-CAN 어댑터?)'
     : `${c0.up ? 'UP' : 'DOWN'} · ${c0.state || '?'} · ${c0.bitrate ? c0.bitrate / 1000 + ' kbit/s' : '—'} · txqueuelen ${c0.qlen ?? '?'}`;
-  $('can-up').disabled = !c0 || !c0.exists || c0.up || busy.has('can_up');
+  $('can-up').textContent = shortQ ? 'txqueuelen 1000 으로' : 'can0 올리기';
+  $('can-up').disabled = !c0 || !c0.exists || (c0.up && !shortQ) || busy.has('can_up');
   const state = sk ? sk.state : 'none';
-  dot($('c-stack'), state === 'running' ? 'ok' : state === 'external' ? 'warn' : '');
-  $('c-stack-d').textContent = state === 'running' ? `켜짐 (pid ${sk.pid})` : state === 'external' ? `밖에서 켜짐 (pid ${sk.pids.join(', ')})`
-    : state === 'stopped' ? '꺼짐' : '이 web_node 는 스택을 다루지 않음';
+  // a launch keeps running when one node dies (can_node exits when can0 is down at start): name what is missing
+  const missing = (sk && sk.missing) || [];
+  dot($('c-stack'), missing.length ? 'bad' : state === 'running' ? 'ok' : state === 'external' ? 'warn' : '');
+  $('c-stack-d').textContent = (state === 'running' ? `켜짐 (pid ${sk.pid})` : state === 'external' ? `밖에서 켜짐 (pid ${sk.pids.join(', ')})`
+    : state === 'stopped' ? '꺼짐' : '이 web_node 는 스택을 다루지 않음')
+    + (missing.length ? ` · ${missing.join(', ')} 없음 — can0 UP 확인 후 스택을 껐다 다시 켜기`
+      + (state === 'external' ? ' (켠 터미널에서 Ctrl-C)' : '') : '');
   $('stack-start').disabled = state !== 'stopped' || busy.has('stack_start') || s.grasp.running;
   $('stack-stop').disabled = state !== 'running' || busy.has('stack_stop') || s.grasp.running;
   const log = sk && sk.log ? sk.log.join('\n') : '';

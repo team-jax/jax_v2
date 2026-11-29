@@ -2,7 +2,8 @@
 
 can_info(run)   `ip -details link show can0` -> {exists, up, state, bitrate, sample_point, qlen}
 can_up(run)     bring can0 up at 1 Mbit/s (txqueuelen 1000): `sudo -n` first, then `pkexec` (a password dialog on the
-                robot PC's screen); else (False, the command to type). Nothing is done when can0 is already up.
+                robot PC's screen); else (False, the command to type). An up can0 with a short txqueuelen only gets
+                txqueuelen 1000; nothing is done when can0 is up with it.
 StackProcess    `ros2 launch jax_bringup robot.launch.py ...` as its own process group, output to a log file. stop() sends
                 SIGINT to the group (as Ctrl-C), then SIGTERM, then SIGKILL. A pid file lets a restarted web_node find
                 the stack it started (the stack keeps running when web_node stops: stopping can_node lets the arm fall).
@@ -17,7 +18,9 @@ import subprocess
 import time
 
 CAN_IF = "can0"
-CAN_UP_SH = f"ip link set {CAN_IF} type can bitrate 1000000 && ip link set {CAN_IF} txqueuelen 1000 up"
+TXQUEUELEN = 1000
+CAN_UP_SH = f"ip link set {CAN_IF} type can bitrate 1000000 && ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
+QLEN_SH = f"ip link set {CAN_IF} txqueuelen {TXQUEUELEN}"
 STACK_EXES = ("can_node", "init_service", "robot_service")      # a running stack has these
 STOP_STEPS = ((signal.SIGINT, 10.0, "SIGINT"), (signal.SIGTERM, 5.0, "SIGTERM"), (signal.SIGKILL, 2.0, "SIGKILL"))
 LOG_LINES = 30
@@ -45,18 +48,22 @@ def can_up(run=subprocess.run):
     info = can_info(run)
     if not info["exists"]:
         return False, f"{CAN_IF} not found (USB-CAN adapter plugged in?)"
-    if info["up"]:
+    if info["up"] and (info["qlen"] or 0) >= TXQUEUELEN:
         return True, f"{CAN_IF} already up"
-    for argv, how in ((["sudo", "-n", "sh", "-c", CAN_UP_SH], "sudo -n"),
-                      (["pkexec", "sh", "-c", CAN_UP_SH], "pkexec")):
+    if info["up"]:                     # up by hand with the default qlen 10: bursts drop frames (bitrate is fixed while up)
+        sh, done, hint = QLEN_SH, f"{CAN_IF} txqueuelen {TXQUEUELEN}", f"sudo {QLEN_SH}"
+    else:
+        sh, done = CAN_UP_SH, f"{CAN_IF} up"
+        hint = f"sudo ip link set {CAN_IF} type can bitrate 1000000 && sudo ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
+    for argv, how in ((["sudo", "-n", "sh", "-c", sh], "sudo -n"),
+                      (["pkexec", "sh", "-c", sh], "pkexec")):
         try:
             r = run(argv, capture_output=True, text=True, timeout=90)
         except (OSError, subprocess.SubprocessError):
             continue
         if r.returncode == 0:
-            return True, f"{CAN_IF} up ({how})"
-    return False, f"no permission: run in a terminal: sudo ip link set {CAN_IF} type can bitrate 1000000 && " \
-                  f"sudo ip link set {CAN_IF} txqueuelen 1000 up"
+            return True, f"{done} ({how})"
+    return False, f"no permission: run in a terminal: {hint}"
 
 
 def stack_env(environ):
@@ -85,28 +92,37 @@ def _stat(pid):
         return None
 
 
-def stack_pids_outside(own_pgid=None):
-    """pids of stack executables (STACK_EXES) not in the process group own_pgid."""
+def stack_procs():
+    """[(pid, pgid, exe name)] of the running stack executables (STACK_EXES)."""
     out = []
     for d in os.listdir("/proc"):
         if not d.isdigit():
             continue
         try:
             argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
-            if own_pgid is not None and os.getpgid(int(d)) == own_pgid:
-                continue
+            names = {os.path.basename(a.decode("utf-8", "replace")) for a in argv[:2] if a} & set(STACK_EXES)
+            if names:
+                out.append((int(d), os.getpgid(int(d)), names.pop()))
         except (OSError, ProcessLookupError):
             continue
-        names = {os.path.basename(a.decode("utf-8", "replace")) for a in argv[:2] if a}
-        if names & set(STACK_EXES):
-            out.append(int(d))
     return sorted(out)
 
 
+def stack_pids_outside(own_pgid=None):
+    """pids of stack executables not in the process group own_pgid."""
+    return [pid for pid, pgid, _ in stack_procs() if own_pgid is None or pgid != own_pgid]
+
+
+def stack_exes_present():
+    """names of the stack executables running anywhere (a launch keeps going when one of its nodes dies)."""
+    return {name for _, _, name in stack_procs()}
+
+
 class StackProcess:
-    def __init__(self, cmd, log_path, pid_path, external=None, env=None):
+    def __init__(self, cmd, log_path, pid_path, external=None, env=None, present=None):
         self.cmd, self.log_path, self.pid_path, self.env = list(cmd), log_path, pid_path, env
         self.external = external if external is not None else (lambda: stack_pids_outside(self._pgid()))
+        self.present = present if present is not None else stack_exes_present
         self.popen, self.pid, self.stime = None, None, None
         try:                                   # adopt the stack a previous web_node started
             d = json.load(open(pid_path))
@@ -187,9 +203,12 @@ class StackProcess:
         return [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in lines]
 
     def status(self):
+        """missing: stack executables not running while the stack is up (e.g. can_node exited: can0 was down)."""
         if self.alive():
-            return {"state": "running", "pid": self.pid, "pids": [self.pid], "log": self.tail()}
-        ext = self.external()
-        if ext:
-            return {"state": "external", "pid": None, "pids": ext, "log": self.tail()}
-        return {"state": "stopped", "pid": None, "pids": [], "log": self.tail()}
+            st = {"state": "running", "pid": self.pid, "pids": [self.pid]}
+        else:
+            ext = self.external()
+            if not ext:
+                return {"state": "stopped", "pid": None, "pids": [], "log": self.tail(), "missing": []}
+            st = {"state": "external", "pid": None, "pids": ext}
+        return dict(st, log=self.tail(), missing=sorted(set(STACK_EXES) - self.present()))

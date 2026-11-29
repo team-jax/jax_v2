@@ -49,9 +49,23 @@ def test_can_up_tries_sudo_then_pkexec_and_skips_when_up():
     assert can_up(fake_run({}))[0] is False
 
 
+def test_can_up_raises_a_short_txqueuelen_on_an_up_link():
+    # seen 2026-11-29: can0 brought up by hand with the default qlen 10 (bursts drop frames: ENOBUFS)
+    short = IP_UP.replace("qlen 1000", "qlen 10")
+    run = fake_run({"ip -details link show can0": (0, short), "sudo -n": (0, "")})
+    ok, msg = can_up(run)
+    assert ok and "txqueuelen 1000" in msg
+    sent = [" ".join(c) for c in run.calls if c[0] == "sudo"]
+    assert sent and "txqueuelen 1000" in sent[0] and "bitrate" not in sent[0]   # bitrate cannot change while up
+    run = fake_run({"ip -details link show can0": (0, short)})
+    ok, msg = can_up(run)
+    assert not ok and "sudo ip link set can0 txqueuelen 1000" in msg
+
+
 def test_stack_process_start_stop_and_adopt(tmp_path):
     cmd = [sys.executable, "-c", "import time,sys\nprint('stack up', flush=True)\ntime.sleep(60)"]
-    s = StackProcess(cmd, str(tmp_path / "stack.log"), str(tmp_path / "stack.pid"), external=lambda: [])   # not the host's
+    s = StackProcess(cmd, str(tmp_path / "stack.log"), str(tmp_path / "stack.pid"), external=lambda: [],
+                     present=lambda: set())                       # not the host's
     assert s.status()["state"] == "stopped"
     ok, msg = s.start()
     assert ok and s.status()["state"] == "running"
@@ -62,8 +76,10 @@ def test_stack_process_start_stop_and_adopt(tmp_path):
         time.sleep(0.05)
     assert "stack up" in "\n".join(s.status()["log"])
     pid = s.status()["pid"]
-    s2 = StackProcess(cmd, str(tmp_path / "stack.log"), str(tmp_path / "stack.pid"), external=lambda: [])   # web_node restarted
+    s2 = StackProcess(cmd, str(tmp_path / "stack.log"), str(tmp_path / "stack.pid"), external=lambda: [],
+                      present=lambda: set())                      # web_node restarted
     assert s2.status()["state"] == "running" and s2.status()["pid"] == pid
+    assert s2.status()["missing"] == ["can_node", "init_service", "robot_service"]   # the fake stack runs none
     ok, msg = s2.stop()
     assert ok and "SIGINT" in msg
     assert s2.status()["state"] == "stopped" and s.status()["state"] == "stopped"
@@ -75,6 +91,20 @@ def test_stack_reports_an_external_stack(tmp_path):
     st = s.status()
     assert st["state"] == "external" and st["pids"] == [4242]
     assert s.start()[0] is False
+
+
+def test_stack_reports_missing_executables(tmp_path):
+    # seen 2026-11-29: the stack was launched while can0 was down; can_node exited ("interface is down"), the
+    # launch and the other nodes kept running, so the stack looked up with nothing on the bus
+    s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [4242],
+                     present=lambda: {"init_service", "robot_service"})
+    assert s.status()["missing"] == ["can_node"]
+    s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [],
+                     present=lambda: set())
+    assert s.status() == {"state": "stopped", "pid": None, "pids": [], "log": [], "missing": []}   # stopped: none
+    full = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [1],
+                        present=lambda: {"can_node", "init_service", "robot_service"})
+    assert full.status()["missing"] == []
 
 
 def test_stack_env_uses_the_udp_profile(tmp_path):
