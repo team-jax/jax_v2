@@ -1,0 +1,63 @@
+# 바로 실행하기 (README.md). 개발·시험용은 docker/compose.yaml.
+#   docker compose build       이미지 한 번
+#   docker compose up sim      로봇 없이: 시뮬레이터 + 스택 + 웹   http://localhost:8080
+#   docker compose up real     실물: can0 켜기 + 스택 + 웹         http://localhost:8080
+# 컨테이너 하나에 다 들어 있다(docker/run.sh). 멈추면(Ctrl-C) 스택도 같이 꺼지고 팔 힘이 풀린다.
+# 빌드 산출물은 볼륨 jax_run_build 에 있다(처음 up 때 1~2분, 그다음부터는 몇 초).
+name: jax
+
+x-common: &common
+  image: jax:jazzy
+  build: docker
+  init: true
+  stop_grace_period: 20s
+  working_dir: /ws
+  volumes: &volumes
+    - .:/ws
+    - build:/build
+
+services:
+  sim:
+    <<: *common
+    profiles: ["sim"]
+    cap_add: ["NET_ADMIN"]             # 컨테이너 안에 vcan0 를 만든다: 실제 장치에는 닿지 않는다
+    shm_size: 1gb
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:8080"]
+    environment:
+      TABLE_CM: ${TABLE_CM:-47.25}     # 어깨축~책상 윗면(cm): 바닥 73 cm 책상 = 47.75
+      VIEWER: ${VIEWER:-1}             # MuJoCo 창(화면이 있을 때). 0: 끔
+      DISPLAY: ${DISPLAY:-}
+      RENDER_HZ: ${RENDER_HZ:-10}      # 카메라 영상(GPU 없으면 CPU 로 그린다; GPU: docker/gpu.yaml)
+    volumes:
+      - .:/ws
+      - build:/build
+      - /tmp/.X11-unix:/tmp/.X11-unix
+      - ${XAUTHORITY:-/dev/null}:/xauth:ro
+    command: ["/ws/docker/run.sh", "sim"]
+
+  real:
+    <<: *common
+    profiles: ["real"]
+    network_mode: host                 # can0, 웹
+    ipc: host                          # /dev 를 같이 쓰므로 공유메모리도 호스트 것(카메라 영상)
+    cap_add: ["NET_ADMIN"]             # can0 를 켠다(호스트 sudo 필요 없음)
+    device_cgroup_rules:
+      - "c 81:* rmw"                   # D415: /dev/video*
+      - "c 189:* rmw"                  # D415: /dev/bus/usb
+    env_file: ["robot.env"]            # 이 로봇의 값: 마커 ID, 카메라 자세
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      JAX_PRESET: /ws/preset.json      # 이 로봇의 서보 영점(웹에서 저장)
+      WEB_HOST: ${WEB_HOST:-127.0.0.1} # 다른 기기에서도 보려면 WEB_HOST=0.0.0.0
+      WEB_PORT: ${WEB_PORT:-8080}
+      CAN_SAMPLE_POINT: ${CAN_SAMPLE_POINT:-}      # 비우면 커널 기본(75 %). STM 프레임이 깨지면 0.875 를 시험
+      CAMERA: ${CAMERA:-true}          # false: 카메라 없이(수동 잡기만)
+    volumes:
+      - .:/ws
+      - build:/build
+      - /dev:/dev
+    command: ["/ws/docker/run.sh", "real"]
+
+volumes:
+  build:
+    name: jax_run_build

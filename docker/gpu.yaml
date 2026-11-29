@@ -1,0 +1,9 @@
+# NVIDIA GPU 로 시뮬 카메라를 그린다(nvidia-container-toolkit 필요):
+#   RENDER_HZ=30 docker compose -f compose.yaml -f docker/gpu.yaml up sim
+services:
+  sim:
+    gpus: all
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: all
+      __NV_PRIME_RENDER_OFFLOAD: "1"          # 노트북: 창도 NVIDIA 로 그린다
+      __GLX_VENDOR_LIBRARY_NAME: nvidia
