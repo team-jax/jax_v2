@@ -14,8 +14,9 @@ from jax_sim.world import World
 
 SHARE = get_package_share_directory("jax_description")
 XACRO = os.path.join(SHARE, "urdf", "jax.urdf.xacro")
-AXIS = np.array([-math.cos(math.radians(55)), 0.0, -math.sin(math.radians(55))])  # default placeholder pose:
-                                                                                 # toward the table (world -x), 55 down
+# default pose: the D415 in robot_v4's head, 65 deg down, 2.379 deg (the head's yaw) off world -x (the table)
+_P, _Y = math.radians(65), math.radians(2.37887)
+AXIS = np.array([-math.cos(_P) * math.cos(_Y), math.cos(_P) * math.sin(_Y), -math.sin(_P)])
 CUBE_XY = (-0.395, 0.17)        # reach cell (dx -0.11, dy -0.09): valid at all 7 yaws at the default pose
                                 # (scripts/camera_coverage.py; also with the D455 at its holder poses)
 TOP_CENTER = np.array([*CUBE_XY, 0.785])
@@ -55,6 +56,11 @@ def test_mount_args_env_then_parameters():
     assert mount_args({"camera_xyz": [0.1, -0.2, 1.3]}, {})[0] == {"camera_xyz": "0.1 -0.2 1.3"}
     with pytest.raises(ValueError):
         mount_args({}, {"JAX_XACRO_ARGS": "camera_mount=holder"})
+
+
+def test_wrong_camera_parent_names_the_link():
+    with pytest.raises(ValueError, match="'Head_3'.*'Head_1'"):
+        model_frames(XACRO, {"camera_parent": "Head_3"}, frames=(OPTICAL_FRAME,))
 
 
 def test_d415_view_and_depth_fov():
@@ -141,3 +147,29 @@ def test_reach_cells_mostly_visible(setup):
             hidden += w.model.geom(gid[0]).name not in ("cube_box", "cube_marker")
     assert total == 232
     assert hidden == 0, hidden
+
+
+def test_the_head_does_not_block_the_default_camera():
+    """The D415 sits in the head's pocket: the simulator draws the head, and no pixel of the default view may be head.
+    Control: turned round (toward +y, up) the same camera sees the head."""
+    import mujoco
+    from jax_common.joints import JointTable
+    from jax_sim import head
+    table = JointTable.load(os.path.join(os.path.dirname(__file__), "..", "..", "jax_common", "config", "joints.yaml"))
+    frames = model_frames(XACRO, frames=(OPTICAL_FRAME,) + head.LINKS)
+    w = World.build(os.path.join(SHARE, "robot_v3"), table, head=head.parts(SHARE, frames))
+    ids = {w.model.geom(f"head_{n}").id for n in head.LINKS}
+    pos, R = optical_pose_world(XACRO)
+
+    def head_pixels(rot):
+        cam = SimCamera(w, pos, rot)
+        r = mujoco.Renderer(w.model, HEIGHT, WIDTH)
+        r.enable_segmentation_rendering()
+        r.update_scene(w.data, camera="rgbd")
+        seg = r.render()
+        r.close()
+        hit = np.isin(seg[:, :, 0], list(ids)) & (seg[:, :, 1] == int(mujoco.mjtObj.mjOBJ_GEOM))
+        del cam
+        return float(hit.mean())
+    assert head_pixels(R) == 0.0
+    assert head_pixels(R @ np.diag([-1.0, 1.0, -1.0])) > 0.5              # looking the other way: into the head

@@ -18,7 +18,7 @@ import math
 import mujoco
 import numpy as np
 
-from jax_common import xacro_args
+from jax_common import urdf_links, xacro_args
 from jax_sim.world import BASE_POS, BASE_QUAT
 
 # Intel RealSense D415. Numbers: RealSense "D401, D415, D430, D457 GMSL" comparison table (2026-04; the D400 series
@@ -93,7 +93,9 @@ def model_frames(xacro_path: str, mappings: dict | None = None, frames=(OPTICAL_
     parent on the real robot."""
     import xacro
     from urdf_parser_py.urdf import URDF
-    robot = URDF.from_xml_string(xacro.process_file(xacro_path, mappings=xacro_mappings(mappings)).toxml())
+    text = xacro.process_file(xacro_path, mappings=xacro_mappings(mappings)).toxml()
+    urdf_links.check(text)
+    robot = URDF.from_xml_string(text)
     out = {}
     for frame in frames:
         T = np.eye(4)

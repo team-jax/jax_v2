@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
-<!-- JAX robot model: robot_v3 (URDF_1109, task URDF) + Intel RealSense D415 (D455 until 2026-11-28).
+<!-- JAX robot model: robot_v3 (URDF_1109, task URDF) + the neck and head of robot_v4 + Intel RealSense D415 (D455
+     until 2026-11-28).
      The camera pose lives here and only here (docs/ARCHITECTURE.md §5.3): the simulator,
      vision_node (via TF) and RViz all read it from this model.
      Deviation from robot_v3 (meshes unchanged): with camera_mount holder the fixed joint base_link_to_holder turns
@@ -15,24 +16,24 @@
        camera_mount custom (default): the D415 macro origin (its bottom screw face: x forward, y left, z up) is placed
          at camera_xyz / camera_rpy in link camera_parent, like any sensor_d415 origin; camera_pitch_deg is ignored
          and the holder stays as robot_v3 exports it.
-         The DEFAULT pose is a PLACEHOLDER for the robot's head, whose URDF does not exist yet; when it does, set
-         camera_parent / camera_xyz / camera_rpy to the head mount. The placeholder is NOT the real head place (user correction 2026-11-28: the neck is the top centre of the
-         robot body, between the shoulders; redo once the head URDF exists). It is a coverage-only pose: pivot at the top of the arm's shoulder housing (robot_v3 Shoulder_Pitch / Shoulder_Roll,
-         base (-0.2375, 0.0024, 1.250)), the neck is tilted 25 deg from upright toward the table, the D415 origin sits
-         0.09 m up the neck, and the optical axis is 55 deg below horizontal facing the table (base -y): the best of
-         the coverage sweeps for the D415 (scripts/camera_coverage.py head-sweep): every one of the 164 reach cells is
-         seen, 158 at all 7 cube yaws (the other 6 miss one yaw each, an ArUco decode miss inside the image).
-         Origin (-0.2374901, -0.0356438, 1.3315678), rpy (0, 55 deg, -90 deg). The D455 placeholder (holder geometry
-         at 65 deg + 0.16 m, 2026-11-27) sees only 110/164 with the D415's narrower 69 deg field of view.
+         The DEFAULT is the robot's head (robot_v4, 2026-11-29): link Head_1, the D415-shaped pocket behind the eye
+         slot. The upstream URDF has no camera link; the pose comes from the pocket in the Head_1 mesh. Its faces
+         give an optical axis 65.0 deg below horizontal (normals 25.003 / 64.997 deg) and leave 24.24 mm for the
+         23.0 mm case height and 20.35 mm for its 20.05 mm depth; the real D415 mesh has zero overlap with the head
+         at this pose only (0.5 mm sideways, or 5 deg in pitch, already overlaps), and the head blocks none of the
+         colour or IR view. x: the head's mirror plane. The head is yawed -2.38 deg in robot_v4, so the axis points
+         2.4 deg off base -y. The neck does not turn and there is no camera holder on the real robot (user, 2026-11-29).
+         Nothing is calibrated yet (docs/TODO.md #4).
+         Before 2026-11-29 the default was a placeholder pose (docs/ARCHITECTURE.md 5.3 keeps the record).
          A parent on a moving joint works for TF (robot_state_publisher); the simulator refuses it (fixed camera).
        camera_mount holder: the physical stand holder, which only tilts (no height, no yaw).
          camera_pitch_deg (default 45 = the plate as robot_v3 exports it): optical axis below horizontal, turning
          about the holder's pivot. -->
   <xacro:arg name="camera_mount" default="custom"/>
   <xacro:arg name="camera_pitch_deg" default="45"/>
-  <xacro:arg name="camera_parent" default="base_link"/>
-  <xacro:arg name="camera_xyz" default="-0.2374901 -0.0356438 1.3315678"/>
-  <xacro:arg name="camera_rpy" default="0 0.95993109 -1.57079633"/>
+  <xacro:arg name="camera_parent" default="Head_1"/>
+  <xacro:arg name="camera_xyz" default="-0.000195 -0.124773 1.396037"/>
+  <xacro:arg name="camera_rpy" default="0 1.13446401 -1.57079633"/>
   <xacro:property name="camera_mount" value="$(arg camera_mount)"/>
   <xacro:property name="on_holder" value="${camera_mount == 'holder'}"/>
   <xacro:unless value="${camera_mount in ['holder', 'custom']}">
@@ -59,6 +60,7 @@
   <xacro:property name="cam_centre_above_origin" value="0.0115"/>
 
   <xacro:include filename="$(find jax_description)/urdf/jax_v3_body.xacro"/>
+  <xacro:include filename="$(find jax_description)/urdf/jax_v4_head.xacro"/>
   <xacro:include filename="$(find realsense2_description)/urdf/_d415.urdf.xacro"/>
 
   <xacro:if value="${on_holder}">

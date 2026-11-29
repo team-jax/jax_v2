@@ -1,0 +1,736 @@
+<?xml version="1.0"?>
+<robot name="JAXV4_Assembly">
+
+  <!-- Materials -->
+  <material name="material">
+    <color rgba="0.627 0.627 0.627 1.0"/>
+  </material>
+  <material name="PLA">
+    <color rgba="0.314 0.314 0.314 1.0"/>
+  </material>
+  <material name="AK45">
+    <color rgba="0.627 0.627 0.627 1.0"/>
+  </material>
+  <material name="MG996R">
+    <color rgba="0.627 0.627 0.627 1.0"/>
+  </material>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-0.055017 0.000000 0.331791" rpy="0 0 0"/>
+      <mass value="137.266081"/>
+      <inertia ixx="2.575008e+01" ixy="0.000000e+00" ixz="-1.895989e+00"
+               iyy="2.387286e+01" iyz="0.000000e+00" izz="6.588692e+00"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/base_link.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="material"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/base_link_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Neck_base_1_1">
+    <inertial>
+      <origin xyz="0.021595 0.042565 0.858084" rpy="0 0 0"/>
+      <mass value="1.004619"/>
+      <inertia ixx="1.305046e-03" ixy="6.276903e-05" ixz="-3.424920e-04"
+               iyy="2.695505e-03" iyz="-8.415410e-06" izz="2.809574e-03"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Neck_base_1_1.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="material"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Neck_base_1_1_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Shoulder_Pitch_3">
+    <inertial>
+      <origin xyz="-0.025919 0.000000 0.000254" rpy="0 0 0"/>
+      <mass value="0.340076"/>
+      <inertia ixx="1.268493e-04" ixy="0.000000e+00" ixz="-1.779084e-06"
+               iyy="1.363137e-04" iyz="0.000000e+00" izz="1.382316e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Shoulder_Pitch_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="AK45"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Shoulder_Pitch_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Neck_base_2_1">
+    <inertial>
+      <origin xyz="0.010820 0.030104 0.905489" rpy="0 0 0"/>
+      <mass value="0.192663"/>
+      <inertia ixx="1.502104e-04" ixy="4.068913e-06" ixz="-1.044933e-05"
+               iyy="1.111348e-04" iyz="-2.584088e-05" izz="1.911118e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Neck_base_2_1.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="material"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Neck_base_2_1_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Shoulder_Roll_3">
+    <inertial>
+      <origin xyz="0.004506 -0.000176 0.045250" rpy="0 0 0"/>
+      <mass value="0.490994"/>
+      <inertia ixx="3.461849e-04" ixy="1.526683e-06" ixz="-5.093206e-06"
+               iyy="3.509460e-04" iyz="4.103070e-07" izz="2.808407e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="1.570796 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Shoulder_Roll_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="1.570796 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Shoulder_Roll_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="NECK">
+    <inertial>
+      <origin xyz="-0.000653 -0.007415 1.250770" rpy="0 0 0"/>
+      <mass value="0.184538"/>
+      <inertia ixx="1.676796e-04" ixy="8.066961e-07" ixz="-1.117074e-06"
+               iyy="1.468357e-04" iyz="3.722018e-05" izz="8.755951e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/NECK.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/NECK_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Shoulder_Yaw_3">
+    <inertial>
+      <origin xyz="-0.000000 -0.079968 -0.018414" rpy="0 0 0"/>
+      <mass value="0.552110"/>
+      <inertia ixx="9.428939e-04" ixy="2.819142e-11" ixz="1.327149e-11"
+               iyy="3.811299e-04" iyz="-2.271367e-04" izz="9.157181e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.004500" rpy="-1.570796 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Shoulder_Yaw_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.004500" rpy="-1.570796 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Shoulder_Yaw_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Head_1">
+    <inertial>
+      <origin xyz="-0.000168 -0.080015 1.434656" rpy="0 0 0"/>
+      <mass value="1.775469"/>
+      <inertia ixx="8.338492e-03" ixy="5.729338e-06" ixz="-1.221271e-06"
+               iyy="7.329194e-03" iyz="-1.025730e-04" izz="6.130792e-03"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Head_1.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Head_1_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Upper_Arm_3">
+    <inertial>
+      <origin xyz="0.006828 0.000167 0.101251" rpy="0 0 0"/>
+      <mass value="0.593393"/>
+      <inertia ixx="1.520224e-03" ixy="-2.868613e-06" ixz="9.396604e-07"
+               iyy="1.517707e-03" iyz="-2.816493e-06" izz="4.365946e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="3.141593 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Upper_Arm_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="3.141593 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Upper_Arm_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Under_Arm_3">
+    <inertial>
+      <origin xyz="0.005055 0.060500 -0.012103" rpy="0 0 0"/>
+      <mass value="0.386345"/>
+      <inertia ixx="5.873687e-04" ixy="-4.292531e-05" ixz="1.161454e-05"
+               iyy="3.125553e-04" iyz="1.074502e-04" izz="6.083391e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 -0.000003 0.000000" rpy="1.570796 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Under_Arm_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 -0.000003 0.000000" rpy="1.570796 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Under_Arm_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Wrist_Pitch_3">
+    <inertial>
+      <origin xyz="0.008889 0.003077 -0.046356" rpy="0 0 0"/>
+      <mass value="0.225753"/>
+      <inertia ixx="3.446938e-04" ixy="-1.936660e-06" ixz="3.514644e-05"
+               iyy="3.102008e-04" iyz="1.677896e-05" izz="1.846139e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 -0.001000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Wrist_Pitch_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 -0.001000" rpy="0.000000 0.000000 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Wrist_Pitch_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Wrist_yaw_3">
+    <inertial>
+      <origin xyz="-0.000000 0.032449 -0.004118" rpy="0 0 0"/>
+      <mass value="0.154441"/>
+      <inertia ixx="2.698123e-04" ixy="5.165313e-10" ixz="2.771499e-10"
+               iyy="1.170105e-04" iyz="6.531976e-05" izz="2.780751e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="1.570796 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Wrist_yaw_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.000000 0.000000 0.000000" rpy="1.570796 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Wrist_yaw_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="MG996R_3">
+    <inertial>
+      <origin xyz="-0.011798 0.000765 -0.043144" rpy="0 0 0"/>
+      <mass value="0.193035"/>
+      <inertia ixx="1.680792e-04" ixy="-6.551821e-06" ixz="-2.795343e-05"
+               iyy="1.125432e-04" iyz="-2.019882e-05" izz="1.009169e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.013500 0.009165 -0.057071" rpy="3.141593 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/MG996R_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="MG996R"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.013500 0.009165 -0.057071" rpy="3.141593 1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/MG996R_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="RotationBody_3">
+    <inertial>
+      <origin xyz="-0.019250 0.021043 0.004302" rpy="0 0 0"/>
+      <mass value="0.031881"/>
+      <inertia ixx="1.266010e-05" ixy="7.510000e-07" ixz="2.717166e-07"
+               iyy="1.111737e-05" iyz="-1.456420e-06" izz="3.796914e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.015500 0.034603 0.010897" rpy="3.141593 -1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/RotationBody_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.015500 0.034603 0.010897" rpy="3.141593 -1.570796 0.000000"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/RotationBody_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Finger_1_1_3">
+    <inertial>
+      <origin xyz="-0.000013 -0.044947 -0.017393" rpy="0 0 0"/>
+      <mass value="0.026968"/>
+      <inertia ixx="1.061126e-05" ixy="6.301315e-09" ixz="-2.253107e-09"
+               iyy="2.629509e-06" iyz="-1.412090e-06" izz="8.681249e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.006500 0.015250 -0.042800" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_1_1_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.006500 0.015250 -0.042800" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_1_1_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Finger_2_1_3">
+    <inertial>
+      <origin xyz="-0.000013 -0.044947 -0.017393" rpy="0 0 0"/>
+      <mass value="0.026968"/>
+      <inertia ixx="1.061126e-05" ixy="6.301315e-09" ixz="-2.252929e-09"
+               iyy="2.629510e-06" iyz="-1.412088e-06" izz="8.681249e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.006500 0.015250 -0.005800" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_2_1_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.006500 0.015250 -0.005800" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_2_1_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Finger_3_1_3">
+    <inertial>
+      <origin xyz="-0.000013 -0.044947 -0.017393" rpy="0 0 0"/>
+      <mass value="0.026968"/>
+      <inertia ixx="1.061126e-05" ixy="6.302661e-09" ixz="-2.252806e-09"
+               iyy="2.629509e-06" iyz="-1.412088e-06" izz="8.681248e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.036500 0.015250 -0.010815" rpy="-1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_3_1_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.036500 0.015250 -0.010815" rpy="-1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_3_1_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Finger_1_2_3">
+    <inertial>
+      <origin xyz="0.000000 -0.027873 -0.014105" rpy="0 0 0"/>
+      <mass value="0.011991"/>
+      <inertia ixx="2.344750e-06" ixy="0.000000e+00" ixz="0.000000e+00"
+               iyy="1.140842e-06" iyz="-3.301377e-07" izz="1.481242e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.006738 0.079682 -0.043102" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_1_2_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.006738 0.079682 -0.043102" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_1_2_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Finger_2_2_3">
+    <inertial>
+      <origin xyz="0.000000 -0.027873 -0.014105" rpy="0 0 0"/>
+      <mass value="0.011991"/>
+      <inertia ixx="2.344750e-06" ixy="0.000000e+00" ixz="0.000000e+00"
+               iyy="1.140842e-06" iyz="-3.301377e-07" izz="1.481242e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.006500 0.080250 -0.005800" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_2_2_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.006500 0.080250 -0.005800" rpy="1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_2_2_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="Finger_3_2_3">
+    <inertial>
+      <origin xyz="0.000000 -0.027873 -0.014105" rpy="0 0 0"/>
+      <mass value="0.011991"/>
+      <inertia ixx="2.344750e-06" ixy="0.000000e+00" ixz="0.000000e+00"
+               iyy="1.140842e-06" iyz="-3.301377e-07" izz="1.481242e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.036500 0.080250 -0.010815" rpy="-1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_3_2_3.dae" scale="1 1 1"/>
+      </geometry>
+      <material name="PLA"/>
+    </visual>
+    <collision>
+      <origin xyz="0.036500 0.080250 -0.010815" rpy="-1.570796 0.000000 -1.570796"/>
+      <geometry>
+        <mesh filename="package://JAXV4_Assembly_description/meshes/JAXV4_Assembly/Finger_3_2_3_collision.stl" scale="0.01 0.01 0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="base_link_to_neck_base_1" type="fixed">
+    <parent link="base_link"/>
+    <child link="Neck_base_1_1"/>
+    <origin xyz="-0.205683 -0.347093 0.451654" rpy="-0.383807 0.212914 -0.041519"/>
+  </joint>
+
+  <joint name="base_link_to_shoulder_pitch" type="fixed">
+    <parent link="base_link"/>
+    <child link="Shoulder_Pitch_3"/>
+    <origin xyz="-0.150000 0.000000 1.212500" rpy="0.000000 0.000000 0.000000"/>
+  </joint>
+
+  <joint name="neck_base_1_to_neck_base_2" type="fixed">
+    <parent link="Neck_base_1_1"/>
+    <child link="Neck_base_2_1"/>
+    <origin xyz="0.000018 -0.000420 -0.000165" rpy="0.000000 0.000000 0.000000"/>
+  </joint>
+
+  <joint name="shoulder_pitch_to_shoulder_roll" type="revolute">
+    <parent link="Shoulder_Pitch_3"/>
+    <child link="Shoulder_Roll_3"/>
+    <origin xyz="-0.052000 0.000000 0.000000" rpy="-1.570796 0.000000 1.570796"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-0.785398" upper="0.785398" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="neck_base_2_to_neck" type="fixed">
+    <parent link="Neck_base_2_1"/>
+    <child link="NECK"/>
+    <origin xyz="0.264094 0.457457 -0.183073" rpy="0.391803 -0.197211 -0.080777"/>
+  </joint>
+
+  <joint name="shoulder_roll_to_shoulder_yaw" type="revolute">
+    <parent link="Shoulder_Roll_3"/>
+    <child link="Shoulder_Yaw_3"/>
+    <origin xyz="-0.024500 0.000000 0.050000" rpy="-3.141593 1.570796 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-0.872665" upper="0.000000" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="neck_to_head" type="fixed">
+    <parent link="NECK"/>
+    <child link="Head_1"/>
+    <origin xyz="0.000000 0.000071 -0.125071" rpy="0.000000 0.000000 0.000000"/>
+  </joint>
+
+  <joint name="shoulder_yaw_to_upper_arm" type="revolute">
+    <parent link="Shoulder_Yaw_3"/>
+    <child link="Upper_Arm_3"/>
+    <origin xyz="0.000000 -0.127000 -0.025500" rpy="1.570796 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.570796" upper="4.188790" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="upper_arm_to_under_arm" type="revolute">
+    <parent link="Upper_Arm_3"/>
+    <child link="Under_Arm_3"/>
+    <origin xyz="-0.024500 -0.000208 0.129792" rpy="1.570796 0.000000 -1.570796"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.745329" upper="1.745329" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="under_arm_to_wrist_pitch" type="revolute">
+    <parent link="Under_Arm_3"/>
+    <child link="Wrist_Pitch_3"/>
+    <origin xyz="0.000000 0.120997 -0.024500" rpy="1.570796 1.570796 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.570796" upper="1.570796" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="wrist_pitch_to_wrist_yaw" type="revolute">
+    <parent link="Wrist_Pitch_3"/>
+    <child link="Wrist_yaw_3"/>
+    <origin xyz="-0.020000 0.000000 -0.071200" rpy="-1.570796 0.000000 1.570796"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.570796" upper="1.570796" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="wrist_yaw_to_hand_base" type="revolute">
+    <parent link="Wrist_yaw_3"/>
+    <child link="MG996R_3"/>
+    <origin xyz="0.000000 0.077000 -0.020000" rpy="1.570796 1.570796 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-2.094395" upper="2.094395" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="hand_base_to_rotation_base" type="revolute">
+    <parent link="MG996R_3"/>
+    <child link="RotationBody_3"/>
+    <origin xyz="0.002087 -0.025561 -0.045758" rpy="3.141593 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-3.141593" upper="0.000000" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="hand_base_to_finger_1_1" type="revolute">
+    <parent link="MG996R_3"/>
+    <child link="Finger_1_1_3"/>
+    <origin xyz="-0.020000 -0.033335 -0.072321" rpy="1.570796 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.570796" upper="1.570796" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="hand_base_to_finger_2_1" type="revolute">
+    <parent link="MG996R_3"/>
+    <child link="Finger_2_1_3"/>
+    <origin xyz="-0.020000 0.003665 -0.072321" rpy="1.570796 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.570796" upper="1.570796" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="rotation_base_to_finger_3_1" type="revolute">
+    <parent link="RotationBody_3"/>
+    <child link="Finger_3_1_3"/>
+    <origin xyz="-0.021000 0.045117 0.026147" rpy="-1.570796 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="-1.570796" upper="1.570796" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="finger_1_1_to_finger_1_2" type="revolute">
+    <parent link="Finger_1_1_3"/>
+    <child link="Finger_1_2_3"/>
+    <origin xyz="0.000000 -0.065000 -0.000300" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="0.000000" upper="2.094395" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="finger_1_2_to_finger_2_2" type="revolute">
+    <parent link="Finger_2_1_3"/>
+    <child link="Finger_2_2_3"/>
+    <origin xyz="0.000000 -0.065000 -0.000300" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="0.000000" upper="2.094395" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <joint name="finger_3_1_to_finger_3_2" type="revolute">
+    <parent link="Finger_3_1_3"/>
+    <child link="Finger_3_2_3"/>
+    <origin xyz="0.000000 -0.065000 -0.000300" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0.000000 0.000000 1.000000"/>
+    <limit lower="0.000000" upper="2.094395" effort="100.0" velocity="1.00"/>
+  </joint>
+
+  <!-- ROS 2 control: generated generic system -->
+  <ros2_control name="JAXV4_Assembly_system" type="system">
+    <hardware>
+      <plugin>mock_components/GenericSystem</plugin>
+      <param name="cmd_topic">sim/JAXV4_Assembly_system/cmd</param>
+      <param name="state_topic">sim/JAXV4_Assembly_system/state</param>
+    </hardware>
+
+    <joint name="finger_1_1_to_finger_1_2">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="finger_1_2_to_finger_2_2">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="finger_3_1_to_finger_3_2">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="hand_base_to_finger_1_1">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="hand_base_to_finger_2_1">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="hand_base_to_rotation_base">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="rotation_base_to_finger_3_1">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="shoulder_pitch_to_shoulder_roll">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="shoulder_roll_to_shoulder_yaw">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="shoulder_yaw_to_upper_arm">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="under_arm_to_wrist_pitch">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="upper_arm_to_under_arm">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="wrist_pitch_to_wrist_yaw">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="wrist_yaw_to_hand_base">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>
+      </state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+  </ros2_control>
+
+</robot>

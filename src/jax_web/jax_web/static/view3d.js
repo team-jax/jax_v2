@@ -31,7 +31,7 @@ export class View3D {
     const scene = this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.02, 20);
     this.camera.up.set(0, 0, 1);
-    this.camera.position.set(1.35, -1.55, 1.75);
+    this.camera.position.set(1.6, -1.9, 1.95);      // the head's top (base z 1.48) is in view
     scene.add(new THREE.HemisphereLight(0xdde3ea, 0x2a2d33, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     sun.position.set(1.5, -1.0, 3.0);
@@ -41,7 +41,7 @@ export class View3D {
     scene.add(grid);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(0.0, -0.35, 0.75);
+    this.controls.target.set(-0.05, -0.2, 0.9);
     this.controls.update();
     this.controls.addEventListener('change', () => this.draw());
 

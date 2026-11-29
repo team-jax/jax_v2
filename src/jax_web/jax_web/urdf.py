@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import xacro
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 
+from jax_common import urdf_links
 from jax_common.xacro_args import parse as parse_xacro_args  # noqa: F401  (the stack's one parser, JAX_XACRO_ARGS)
 
 MESH_EXTS = (".dae", ".stl", ".obj", ".png", ".jpg")
@@ -28,7 +29,9 @@ def _web_uri(uri):
 
 def build_urdf(xacro_args):
     path = os.path.join(get_package_share_directory("jax_description"), "urdf", "jax.urdf.xacro")
-    root = ET.fromstring(xacro.process_file(path, mappings={str(k): str(v) for k, v in xacro_args.items()}).toxml())
+    text = xacro.process_file(path, mappings={str(k): str(v) for k, v in xacro_args.items()}).toxml()
+    urdf_links.check(text)          # the browser would draw a model with a dangling joint without a word
+    root = ET.fromstring(text)
     for el in root.iter():
         uri = el.get("filename")
         if uri is not None:

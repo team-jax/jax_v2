@@ -42,6 +42,7 @@ from std_msgs.msg import Float64MultiArray
 from jax_common.joints import JointTable, default_table_path
 from jax_interfaces.srv import SimFault, SimReset
 from jax_sim import can_feeder
+from jax_sim import head
 from jax_sim.ak45_emu import Ak45Emulator
 from jax_sim.camera import (CX, CY, FX, FY, HEIGHT, OPTICAL_FRAME, WIDTH, XACRO_ARGS, SimCamera, model_frames,
                             mount_args, world_pose)
@@ -96,11 +97,13 @@ class SimNode(Node):
         self.rng = np.random.default_rng(seed)
         self.mask = np.load(os.path.join(get_package_share_directory("jax_sim"), "deploy", "reach_mask_v65.npz"))
         try:                                    # camera + the holder turned with it
-            frames = model_frames(os.path.join(share, "urdf", "jax.urdf.xacro"), cam_args)
+            frames = model_frames(os.path.join(share, "urdf", "jax.urdf.xacro"), cam_args,
+                                  frames=(OPTICAL_FRAME, "Holder") + head.LINKS)
+            head_parts = head.parts(share, frames)
         except Exception as e:                  # bad mount arguments, moving camera parent
             raise RuntimeError(f"camera mount {cam_args or '(defaults)'}: {e}")
         self.world = World.build(os.path.join(share, "robot_v3"), self.table, WorldParams(),
-                                 holder_pose=frames["Holder"])
+                                 holder_pose=frames["Holder"], head=head_parts)
         self.ak45 = Ak45Emulator(self.table, self._new_offsets(), hold_timeout_s=hold)
         self.stm = StmEmulator(self.table)
         self.camera = SimCamera(self.world, *world_pose(frames[OPTICAL_FRAME]))

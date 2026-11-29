@@ -56,6 +56,7 @@ from sensor_msgs.msg import Image  # noqa: E402
 from urdf_parser_py.urdf import URDF  # noqa: E402
 
 from jax_common.joints import JointTable, default_table_path  # noqa: E402
+from jax_sim import head  # noqa: E402
 from jax_sim.camera import (CAMERA_NAME, CX, CY, DEPTH_HFOV_DEG, DEPTH_MIN_M, DEPTH_VFOV_DEG, FX, FY,  # noqa: E402
                             HEIGHT, OPTICAL_FRAME, WIDTH, SimCamera, model_frames, world_pose)
 from jax_sim.cube import DX_RANGE, DY_RANGE, REF_X, REF_Y  # noqa: E402
@@ -67,6 +68,7 @@ from jax_vision.vision_node import depth_to_mm, image_to_gray  # noqa: E402
 
 PITCHES = (45, 55, 60, 65, 70, 75)      # deg below horizontal, holder mount
 DEFAULT_PITCH = 45.0                    # jax.urdf.xacro default (user, 2026-11-27: back from 65)
+HEAD_LINKS = head.LINKS                 # robot_v4's neck and head (static; drawn by the simulator)
 EXPORTED_PITCH = 45.0                   # the holder plate as robot_v3 exports it
 OVERLAP_PITCHES = (35, 45, 55, 65, 75)  # drawn holder vs stand, geometry only
 YAWS = (-45, -30, -15, 0, 15, 30, 45)   # deg, cube yaw in the document frame
@@ -163,7 +165,8 @@ class Scene:
         self.share = get_package_share_directory("jax_description")
         self.xacro = os.path.join(self.share, "urdf", "jax.urdf.xacro")
         table = JointTable.load(default_table_path())
-        self.world = World.build(os.path.join(self.share, "robot_v3"), table)
+        frames = model_frames(self.xacro, {}, frames=HEAD_LINKS)
+        self.world = World.build(os.path.join(self.share, "robot_v3"), table, head=head.parts(self.share, frames))
         # sim_node._power_on_pose after /sim/reset: AK45s limp, servos at their power-on targets, at rest
         t = {j.joint: None for j in table.joints if j.kind == "ak45"}
         t.update(StmEmulator(table).targets())
@@ -210,6 +213,8 @@ class Scene:
                     T_link = np.eye(4)                                     # link frame; placed per setting
                 elif link.name == "base_link":
                     T_link = np.eye(4)
+                elif link.name in HEAD_LINKS:                              # fixed; no body of its own in the sim
+                    T_link = chain(robot, "base_link", link.name)
                 else:                                                      # hanging pose from the simulator
                     b = m.body(link.name).id
                     T_link = np.eye(4)
@@ -218,6 +223,9 @@ class Scene:
                 mesh.apply_transform(T_link @ _tf(vis.origin))
                 n = int(min(400_000, max(2_000, mesh.area / 0.25e-6)))   # ~0.5 mm mean spacing
                 pts, _ = trimesh.sample.sample_surface(mesh, n, seed=int(rng.integers(1 << 30)))
+                if link.name in HEAD_LINKS:
+                    out["head"] = np.vstack([out.get("head", np.empty((0, 3))), pts, mesh.vertices])
+                    continue
                 out["holder_local" if link.name == "Holder" else link.name] = np.vstack([pts, mesh.vertices])
                 if link.name == "base_link":
                     out["stand_tris"] = mesh.triangles.copy()
@@ -422,25 +430,29 @@ def clearance(scene, st):
     drawn = transform(st.T_holder, me["holder_local"])
     built_rest = transform(me["T_holder_exported"], me["holder_local"][~me["tilt_mask"]])
     on_holder = st.mount.kind == "holder"
-    parts = {"holder rest (drawn)": drawn[~me["tilt_mask"]], "stand": me["base_link"]}
-    if on_holder:
+    parts = {"stand": me["base_link"]}
+    if on_holder:                                   # the real robot has no holder otherwise (2026-11-29)
+        parts["holder rest (drawn)"] = drawn[~me["tilt_mask"]]
         parts["holder clamp (built)"] = built_rest
-    else:
-        parts["holder plate"] = drawn[me["tilt_mask"]]
+    # "head" is not a clearance part: the default camera sits in the head's pocket, whose rounded corners cut the
+    # case's bounding box (the real case does not touch them, docs/ARCHITECTURE.md 5.3). It counts for the view below.
     arm = [k for k in me if k not in ("holder_local", "base_link", "stand_tris", "T_holder_exported", "tilt_mask",
-                                      "pivot")]
+                                      "pivot", "head")]
     parts["arm"] = np.vstack([me[k] for k in arm])
     res = {name: 1000 * float(box_signed_distance(T_box, half, pts).min()) for name, pts in parts.items()}
     res["plate_mm"] = (1000 * float(box_signed_distance(T_box, half, drawn[me["tilt_mask"]]).min())
                        if on_holder else None)
     res["min_mm"], res["min_to"] = min((v, k) for k, v in res.items() if k != "plate_mm" and v is not None)
     res["overlap_mm"], res["overlap_z"] = holder_overlap(me, st.T_holder)
-    holder_w = base_to_world(drawn)
-    built_w = base_to_world(np.vstack([built_rest, drawn[me["tilt_mask"]]]))
+    none = np.empty((0, 3))
+    holder_w = base_to_world(drawn) if on_holder else none
+    built_w = base_to_world(np.vstack([built_rest, drawn[me["tilt_mask"]]])) if on_holder else none
     stand_w = base_to_world(me["base_link"])
     res["holder_in_view"] = int(st.view_masks(holder_w)[0].sum() + st.view_masks(built_w)[0].sum())
     res["stand_in_view"] = int(st.view_masks(stand_w)[0].sum())
-    res["hidden_cells"] = len(occluded_cells(scene, st, np.vstack([holder_w, built_w, stand_w])))
+    head_w = base_to_world(me["head"])
+    res["head_in_view"] = int(st.view_masks(head_w)[0].sum())
+    res["hidden_cells"] = len(occluded_cells(scene, st, np.vstack([holder_w, built_w, stand_w, head_w])))
     return res
 
 
@@ -515,7 +527,7 @@ def summarize(st, rows, clr, box):
                 clearance_mm=round(clr["min_mm"], 1), clearance_to=clr["min_to"],
                 clearance_parts="; ".join(f"{k} {v:.1f}" for k, v in clr.items()
                                           if k not in ("plate_mm", "min_mm", "min_to", "overlap_mm", "overlap_z",
-                                                       "holder_in_view", "stand_in_view", "hidden_cells")),
+                                                       "holder_in_view", "stand_in_view", "head_in_view", "hidden_cells")),
                 holder_into_stand_mm=round(clr["overlap_mm"], 1),
                 holder_in_view=clr["holder_in_view"], stand_in_view=clr["stand_in_view"],
                 cells_hidden_by_holder_stand=clr["hidden_cells"],

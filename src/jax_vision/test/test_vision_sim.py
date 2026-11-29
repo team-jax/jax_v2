@@ -34,9 +34,10 @@ os.environ["FASTRTPS_DEFAULT_PROFILES_FILE"] = os.path.join(os.path.dirname(os.p
 IFACE = "vcan_vis"
 REPORT = "/build/vision_sim_errors.txt"
 REF_X, REF_Y = -0.285, 0.26
-POSES = [(-0.09, -0.03, 0.0), (-0.13, 0.05, 30.0), (-0.01, -0.21, 15.0), (-0.07, 0.13, -30.0), (-0.05, -0.19, -45.0)]
+POSES = [(-0.09, -0.03, 0.0), (-0.13, 0.05, 30.0), (-0.01, -0.21, 15.0), (-0.07, 0.07, -30.0), (-0.05, -0.19, -45.0)]
 # (dx, dy, yaw_deg): middle, far row, near row (left), right side, wrap edge. All in view from the default camera pose
-# (every reach cell is) and from the holder at 45 deg, where the nearest row (dx > 0) and dy > +0.16 are outside the image
+# (robot_v4's head: dy <= +0.09 is in the image, 107/164 cells at every yaw with the head's shadow; the old placeholder saw dy +0.13 too) and
+# from the holder at 45 deg, where the nearest row (dx > 0) and dy > +0.16 are outside the image
 # (scripts/camera_coverage.py, TODO #3). Reach cell centres, valid at all 7 tested yaws, errors <= 2 mm there.
 HOME = POSES[0]                                            # a pose the camera sees, for (re)starting
 

@@ -130,8 +130,9 @@ class World:
     # ------------------------------------------------------------------ build
     @staticmethod
     def build(robot_dir: str, table: JointTable, params: WorldParams = WorldParams(),
-              holder_pose=None) -> "World":
-        """holder_pose: 4x4 base_link <- Holder from jax_description (jax_sim.camera.model_frames); None = robot_v3's."""
+              holder_pose=None, head=None) -> "World":
+        """holder_pose: 4x4 base_link <- Holder from jax_description (jax_sim.camera.model_frames); None = robot_v3's.
+        head: robot_v4's neck and head (jax_sim.head.parts), drawn only: no contacts, no mass. None = not drawn."""
         urdf_path = os.path.join(robot_dir, "urdf", "JAXV3_Assembly.urdf")
         meshdir = os.path.join(robot_dir, "meshes", "JAXV3_Assembly")
         text = open(urdf_path).read()
@@ -214,6 +215,15 @@ class World:
                           friction=[mu_t, mu_t, 0.005, 0.0001, 0.0001])
         spec.add_pair(name="cube__table", geomname1="cube_box", geomname2="table", condim=3,
                       friction=[MU["cube_table"], MU["cube_table"], 0.005, 0.0001, 0.0001])
+
+        for part in head or ():
+            quat = np.zeros(4)
+            mujoco.mju_mat2Quat(quat, np.ascontiguousarray(part.T[:3, :3], float).flatten())
+            spec.add_mesh(name=f"head_{part.link}", uservert=part.verts.flatten(), userface=part.faces.flatten(),
+                          inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
+            base.add_geom(name=f"head_{part.link}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"head_{part.link}",
+                          pos=list(part.T[:3, 3]), quat=list(quat), rgba=part.rgba, contype=0, conaffinity=0,
+                          mass=0.0, density=0.0)
 
         model = spec.compile()
         data = mujoco.MjData(model)

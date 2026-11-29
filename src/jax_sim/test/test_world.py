@@ -190,3 +190,40 @@ def test_finger_cube_contacts_resist_twisting(world):
         else:
             assert m.pair_dim[i] == 3, name
     assert finger_cube >= 6
+
+
+def head_parts():
+    from jax_sim import head
+    from jax_sim.camera import model_frames
+    share = get_package_share_directory("jax_description")
+    return head.parts(share, model_frames(os.path.join(share, "urdf", "jax.urdf.xacro"), {}, frames=head.LINKS))
+
+
+def test_head_is_drawn_at_the_model_pose_and_touches_nothing(table):
+    """robot_v4's neck and head (head=): drawn where jax.urdf.xacro has them; no contact, no mass, so the physics is the
+    same with and without it."""
+    parts = head_parts()
+    assert [p.link for p in parts] == ["Neck_base_1_1", "Neck_base_2_1", "NECK", "Head_1"]
+    with_head, without = World.build(ROBOT_DIR, table, head=parts), World.build(ROBOT_DIR, table)
+    a, b = with_head.model, without.model
+    assert (a.npair, a.nbody, a.nq, a.nv) == (b.npair, b.nbody, b.nq, b.nv) and a.ngeom == b.ngeom + len(parts)
+    assert np.allclose(a.body_mass, b.body_mass) and np.allclose(a.body_inertia, b.body_inertia)
+    mujoco.mj_kinematics(a, with_head.data)
+    base = with_head.data.body("base_link")
+    R, t = base.xmat.reshape(3, 3), base.xpos
+    for p in parts:
+        g = a.geom(f"head_{p.link}")
+        assert a.geom_contype[g.id] == 0 and a.geom_conaffinity[g.id] == 0
+        mesh = a.geom_dataid[g.id]
+        v = a.mesh_vert[a.mesh_vertadr[mesh]:a.mesh_vertadr[mesh] + a.mesh_vertnum[mesh]]
+        drawn = v @ with_head.data.geom_xmat[g.id].reshape(3, 3).T + with_head.data.geom_xpos[g.id]
+        want = (p.verts @ p.T[:3, :3].T + p.T[:3, 3]) @ R.T + t
+        assert np.allclose(drawn.min(axis=0), want.min(axis=0), atol=1e-4), p.link
+        assert np.allclose(drawn.max(axis=0), want.max(axis=0), atol=1e-4), p.link
+
+
+def test_head_mesh_of_a_renamed_link_is_named():
+    """A wrong or missing mesh / link name must say which one (team note: suspect the link name first)."""
+    from jax_sim import head
+    with pytest.raises(ValueError, match="Head_1"):
+        head.parts(get_package_share_directory("jax_description"), {n: np.eye(4) for n in head.LINKS[:3]})

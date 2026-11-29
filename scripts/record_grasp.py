@@ -277,41 +277,6 @@ BOX_EDGES = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0,
 
 
 # ====================================================================== render: models
-def read_dae(path):
-    """COLLADA from the Fusion URDF exporter: one mesh, <triangles> per material. -> [(verts, faces, rgba)]."""
-    ns = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
-    root = ET.parse(path).getroot()
-    eff = {}
-    for e in root.iterfind(".//c:library_effects/c:effect", ns):
-        col = e.find(".//c:diffuse/c:color", ns)
-        eff[e.get("id")] = [float(v) for v in col.text.split()] if col is not None else [0.7, 0.7, 0.7, 1.0]
-    mats = {m.get("id"): eff.get(m.find("c:instance_effect", ns).get("url")[1:], [0.7, 0.7, 0.7, 1.0])
-            for m in root.iterfind(".//c:library_materials/c:material", ns)}
-    binds = {im.get("symbol"): im.get("target")[1:] for im in root.iterfind(".//c:instance_material", ns)}
-    node = root.find(".//c:library_visual_scenes//c:node", ns)
-    M = np.eye(4)
-    if node is not None and node.find("c:matrix", ns) is not None:
-        M = np.array(node.find("c:matrix", ns).text.split(), float).reshape(4, 4)
-    out = []
-    for mesh in root.iterfind(".//c:library_geometries/c:geometry/c:mesh", ns):
-        src = {}
-        for s in mesh.iterfind("c:source", ns):
-            acc = s.find(".//c:accessor", ns)
-            src[s.get("id")] = np.array(s.find("c:float_array", ns).text.split(), float).reshape(-1, int(acc.get("stride")))
-        vin = mesh.find("c:vertices", ns)
-        pos = src[vin.find("c:input[@semantic='POSITION']", ns).get("source")[1:]]
-        pos = pos @ M[:3, :3].T + M[:3, 3]
-        for tri in mesh.iterfind("c:triangles", ns):
-            inputs = tri.findall("c:input", ns)
-            stride = max(int(i.get("offset")) for i in inputs) + 1
-            voff = int(next(i for i in inputs if i.get("semantic") == "VERTEX").get("offset"))
-            idx = np.array(tri.find("c:p", ns).text.split(), np.int64).reshape(-1, stride)[:, voff].reshape(-1, 3)
-            rgba = list(mats.get(binds.get(tri.get("material"), tri.get("material")), [0.7, 0.7, 0.7, 1.0]))
-            used, inv = np.unique(idx, return_inverse=True)
-            out.append((pos[used], inv.reshape(-1, 3), rgba))
-    return out
-
-
 def write_stl(path, verts, faces):
     tri = verts[faces].astype(np.float32)
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -324,11 +289,13 @@ def write_stl(path, verts, faces):
         f.write(rec.tobytes())
 
 
-def build_visual_model(robot_dir, holder_T):
-    """robot_v3 with its visual (.dae) meshes, no collision, + table, floor and the ArUco cube, as the simulator
-    (jax_sim.world) places them. Render only: no physics is run on it."""
+def build_visual_model(robot_dir, holder_T, head_parts=()):
+    """robot_v3 with its visual (.dae) meshes (without the camera holder: the real robot has none), robot_v4's neck and
+    head (jax_sim.head.parts), no collision, + table, floor and the ArUco cube, as the simulator (jax_sim.world) places
+    them. Render only: no physics is run on it."""
     import mujoco
     from jax_sim import world as W
+    from jax_sim.head import read_dae
     urdf = os.path.join(robot_dir, "urdf", "JAXV3_Assembly.urdf")
     meshdir = os.path.join(robot_dir, "meshes", "JAXV3_Assembly")
     text = open(urdf).read()
@@ -344,6 +311,8 @@ def build_visual_model(robot_dir, holder_T):
     tmp = tempfile.mkdtemp(prefix="jax_rec_")
     for link in links:
         body = spec.body(link.get("name"))
+        if link.get("name") == "Holder":
+            continue
         for k, vis in enumerate(link.findall("visual")):
             mesh = vis.find("geometry/mesh")
             if mesh is None:
@@ -366,6 +335,13 @@ def build_visual_model(robot_dir, holder_T):
                     rgba = [0.21, 0.21, 0.23, 1.0]
                 body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name, pos=xyz,
                               quat=rpy_to_quat(*rpy), rgba=rgba, contype=0, conaffinity=0, mass=0.0, density=0.0)
+    for part in head_parts:
+        stl = os.path.join(tmp, f"head_{part.link}.stl")
+        write_stl(stl, part.verts @ part.T[:3, :3].T + part.T[:3, 3], part.faces)
+        m = spec.add_mesh(name=f"head_{part.link}", file=stl)
+        m.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
+        base.add_geom(name=f"head_{part.link}", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"head_{part.link}",
+                      rgba=part.rgba, contype=0, conaffinity=0, mass=0.0, density=0.0)
     wb = spec.worldbody
     spec.add_texture(name="sky", type=mujoco.mjtTexture.mjTEXTURE_SKYBOX, builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
                      rgb1=[0.50, 0.58, 0.68], rgb2=[0.08, 0.09, 0.11], width=512, height=3072)
@@ -406,20 +382,23 @@ class ThirdPerson:
     def __init__(self, look, view):
         import mujoco
         from ament_index_python.packages import get_package_share_directory
+        from jax_sim import head
         from jax_sim.camera import OPTICAL_FRAME, model_frames, world_pose
         self.mj = mujoco
         share = get_package_share_directory("jax_description")
-        frames = model_frames(os.path.join(share, "urdf", "jax.urdf.xacro"), {})
+        frames = model_frames(os.path.join(share, "urdf", "jax.urdf.xacro"), {},
+                              frames=(OPTICAL_FRAME, "Holder") + head.LINKS)
+        parts = head.parts(share, frames)
         self.T_base_opt = frames[OPTICAL_FRAME]                     # what robot_state_publisher gives vision_node
         self.cam_pos, self.cam_R = world_pose(self.T_base_opt)      # world <- optical (x right, y down, z fwd)
         if look == "sim":
             from jax_common.joints import JointTable, default_table_path
             from jax_sim.world import World, WorldParams
             w = World.build(os.path.join(share, "robot_v3"), JointTable.load(default_table_path()), WorldParams(),
-                            holder_pose=frames["Holder"])
+                            holder_pose=frames["Holder"], head=parts)
             self.model = w.model
         else:
-            self.model = build_visual_model(os.path.join(share, "robot_v3"), frames["Holder"])
+            self.model = build_visual_model(os.path.join(share, "robot_v3"), frames["Holder"], parts)
         m = self.model
         m.vis.global_.offwidth = max(m.vis.global_.offwidth, LEFT_W)
         m.vis.global_.offheight = max(m.vis.global_.offheight, LEFT_H)

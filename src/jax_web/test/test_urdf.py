@@ -59,3 +59,9 @@ def test_parse_xacro_args():
     assert parse_xacro_args("camera_xyz:=0.1 -0.2 1.3 camera_parent:=base_link") == {
         "camera_xyz": "0.1 -0.2 1.3", "camera_parent": "base_link"}             # values may hold spaces
     assert parse_xacro_args("camera_rpy:='0 1.13 -1.57'") == {"camera_rpy": "0 1.13 -1.57"}
+
+
+def test_wrong_camera_parent_is_refused():
+    """The page must not get a model with a dangling joint: robot_state_publisher refuses it, the browser would not say."""
+    with pytest.raises(ValueError, match="'Head_3'.*'Head_1'"):
+        build_urdf({"camera_parent": "Head_3"})

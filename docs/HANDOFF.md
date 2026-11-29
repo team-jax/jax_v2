@@ -221,7 +221,7 @@ ros2 topic pub --once /can/servo/command jax_interfaces/msg/MotorCommand "{id: [
 손에 ArUco 마커를 붙이고 팔을 여러 자세로 움직인다(순운동학으로 마커의 `base_link` 자세를 앎) → 카메라로 검출 → 최소제곱으로 `base_link ← 카메라`를 푼다. IMU와 달리 **yaw와 위치까지** 푼다. TODO #4의 보정 도구가 이것이다.
 
 ### C3. 머리 URDF
-머리 링크가 생기면 xacro 인자 `camera_mount:=custom`, `camera_parent:=<머리 링크>`, `camera_xyz`, `camera_rpy`(D415 원점 = 케이스 아래 나사면, x 앞·y 왼쪽·z 위)를 머리 장착값으로 바꾼다. 값은 env `JAX_XACRO_ARGS`에 넣는다(robot_state_publisher·sim_node·web_node가 같이 따른다, A8).
+**됨(2026-11-29)**: robot_v4의 목·머리를 가져와 기본값이 `camera_parent:=Head_1`이다(ARCHITECTURE §5.3). 실물에서 할 것: 목 각도를 재서 다르면 `JAX_XACRO_ARGS`의 `camera_rpy`로 맞추고(목은 돌지 않고 홀더는 없다, 사용자 2026-11-29) `camera_coverage.py one --mount default`로 보이는 칸을 다시 본다(110/164). 카메라가 인식되지 않거나 TF가 없으면 **링크 이름부터 확인**한다(v4 팔 `_3`, 목·머리 `_1`/`NECK`). 원래 계획: 머리 링크가 생기면 xacro 인자 `camera_mount:=custom`, `camera_parent:=<머리 링크>`, `camera_xyz`, `camera_rpy`(D415 원점 = 케이스 아래 나사면, x 앞·y 왼쪽·z 위)를 머리 장착값으로 바꾼다. 값은 env `JAX_XACRO_ARGS`에 넣는다(robot_state_publisher·sim_node·web_node가 같이 따른다, A8).
 ```bash
 docker compose -f docker/compose.yaml run --rm -v /tmp/jax_coverage:/out test bash -c \
   "source /build/install/setup.bash && python3 scripts/camera_coverage.py one --mount custom \

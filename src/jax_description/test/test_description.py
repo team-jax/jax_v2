@@ -1,4 +1,4 @@
-"""jax_description: robot_v3 (holder joint turns with the camera) + RealSense D415 (placeholder pose, TODO #3)."""
+"""jax_description: robot_v3 (holder joint turns with the camera), robot_v4 neck and head, RealSense D415 in the head."""
 import math
 import os
 
@@ -50,17 +50,19 @@ def test_has_robot_and_camera_frames():
 
 def test_mesh_paths_are_package_uris_and_exist():
     r = robot()
-    robot_prefix = "package://jax_description/robot_v3/meshes/"
-    n = 0
+    n = {"robot_v3": 0, "robot_v4": 0}
     for link in r.links:
         for el in list(link.visuals) + list(link.collisions):
             fn = getattr(el.geometry, "filename", None)
             if fn is None or fn.startswith("package://realsense2_description/"):
                 continue
-            assert fn.startswith(robot_prefix), fn
-            assert os.path.isfile(os.path.join(SHARE, "robot_v3", "meshes", fn[len(robot_prefix):])), fn
-            n += 1
-    assert n >= 30   # 17 visual + 16 collision in robot_v3
+            model = fn.split("/")[3]
+            prefix = f"package://jax_description/{model}/meshes/"
+            assert model in n and fn.startswith(prefix), fn
+            assert os.path.isfile(os.path.join(SHARE, model, "meshes", fn[len(prefix):])), fn
+            n[model] += 1
+    assert n["robot_v3"] >= 30   # 17 visual + 16 collision in robot_v3
+    assert n["robot_v4"] == 8    # neck and head: 4 visual + 4 collision
 
 
 def test_camera_on_holder_follows_pitch():
@@ -80,18 +82,37 @@ def test_camera_on_holder_follows_pitch():
     assert np.allclose(exported.xyz, [-0.2, -0.04, 1.232]) and np.allclose(exported.rpy, [1.570796, 0, 0])
 
 
-def test_default_is_the_placeholder_pose():
-    """Default (camera_mount custom, until the head URDF exists): a head 0.09 m up a neck tilted 25 deg toward the
-    table from the top of the shoulder housing, optical axis 55 deg below horizontal facing base -y, on base_link; the
-    holder itself stays as exported."""
+def test_holder_is_drawn_only_with_the_holder_mount():
+    """The real robot has no camera holder (user, 2026-11-29): robot_v3's Holder link keeps its frame but no geometry,
+    except with camera_mount holder."""
+    for args, n in (({}, 0), ({"camera_mount": "custom"}, 0), ({"camera_mount": "holder"}, 1)):
+        link = robot(**args).link_map["Holder"]
+        assert (len(link.visuals), len(link.collisions)) == (n, n), args
+
+
+def test_neck_and_head_are_fixed_and_the_arm_stays_v3():
+    """Only robot_v4's neck and head are taken: fixed links under base_link; its arm would turn AK45_2 the other way."""
     r = robot()
-    assert r.joint_map["camera_joint"].parent == "base_link" and "camera_holder_tilt" not in r.link_map
-    neck_top = np.array([-0.2374901, 0.0023918, 1.2500])         # Shoulder_Roll mesh top (camera_coverage.neck_pivot)
-    t = math.radians(25)
-    head = neck_top + 0.09 * np.array([0, -math.sin(t), math.cos(t)])
-    assert np.allclose(r.joint_map["camera_joint"].origin.xyz, head, atol=1e-6)
-    z = chain(r, "base_link", "camera_color_optical_frame")[:3, 2]
-    assert abs(z[0]) < 1e-6 and z[1] < 0 and abs(math.degrees(math.asin(-z[2])) - 55.0) < 1e-5, z
+    for link in ("Neck_base_1_1", "Neck_base_2_1", "NECK", "Head_1"):
+        assert all(r.joint_map[j].type == "fixed" for j in r.get_chain("base_link", link, links=False)), link
+    v4_arm = {"Shoulder_Pitch_3", "Shoulder_Roll_3", "Shoulder_Yaw_3", "Upper_Arm_3", "Under_Arm_3", "Wrist_Pitch_3",
+              "Wrist_yaw_3", "MG996R_3", "RotationBody_3"}
+    assert not v4_arm & set(r.link_map)
+    roll = r.joint_map["shoulder_roll_to_shoulder_yaw"]
+    assert (round(math.degrees(roll.limit.lower)), round(math.degrees(roll.limit.upper))) == (0, 50)
+
+
+def test_default_is_the_head_pocket():
+    """Default: the D415 in the eye-slot pocket of robot_v4's Head_1 (mesh pocket, not a link in the upstream URDF)."""
+    r = robot()
+    assert r.joint_map["camera_joint"].parent == "Head_1" and "camera_holder_tilt" not in r.link_map
+    T = chain(r, "base_link", "camera_color_optical_frame")
+    z = T[:3, 2]
+    assert abs(math.degrees(math.asin(-z[2])) - 65.0) < 1e-3 and z[1] < 0                 # 65 deg down, to the table
+    assert abs(math.degrees(math.atan2(-z[0], -z[1])) - 2.37887) < 1e-2                   # robot_v4's head yaw
+    assert abs(math.degrees(math.asin(-T[2, 0]))) < 1e-3                                  # no roll: image x horizontal
+    screw = chain(r, "base_link", "camera_bottom_screw_frame")
+    assert np.allclose(screw[:3, 3], [-0.01039, -0.124538, 1.333466], atol=1e-5)          # pocket measured on the mesh
     assert np.allclose(r.joint_map["base_link_to_holder"].origin.rpy, [1.570796, 0, 0])
 
 
