@@ -8,7 +8,7 @@ const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
 const PRESSURE_FULL_N = 3.0;            // bar height 100 %
 // can_node's per-motor Block (jax_can ak45_guard.hpp) -> footer status line
 const AK_BLOCK = {
-  None: ['정상 (armed)', 'ok'], NotArmed: ['Init 전', 'warn'], NeedsRearm: ['재부팅·끊김 → Init', 'warn'],
+  None: ['정상 (armed)', 'ok'], NotArmed: ['Init 전', 'warn'], Released: ['힘 풀림 → Init', 'warn'], NeedsRearm: ['재부팅·끊김 → Init', 'warn'],
   EStop: ['STOP', 'bad'], NoFeedback: ['피드백 없음', 'bad'], MotorError: ['모터 에러', 'bad'],
   OverTemp: ['과열 (can_node 재시작)', 'bad'],
 };
@@ -69,9 +69,36 @@ function send(cmd) {
 $('stop').addEventListener('click', () => send({ cmd: 'stop' }));
 $('reset').addEventListener('click', () => send({ cmd: 'reset' }));
 $('init').addEventListener('click', () => send(initCmd()));      // skip_table: the control page's checkbox
+
+// shoulder axis -> table top: sent with Init (checked against the camera) and with every grasp (the hand is moved)
+const TABLE_CM = 47.25, tableIn = $('table-cm');
+try { tableIn.value = localStorage.getItem('jax_table_cm') || TABLE_CM; } catch (e) { /* private mode */ }
+function tableChanged() {
+  const v = parseFloat(tableIn.value);
+  tableIn.classList.toggle('off', v !== TABLE_CM);
+  try { localStorage.setItem('jax_table_cm', tableIn.value); } catch (e) { /* private mode */ }
+  if (tableIn.checkValidity() && Number.isFinite(v)) view3d.setTable((TABLE_CM - v) / 100);
+}
+tableIn.addEventListener('input', tableChanged);
+const upIn = $('hand-up');                // the hand this much higher over the table than the model puts it
+try { upIn.value = localStorage.getItem('jax_hand_up_mm') || upIn.value; } catch (e) { /* private mode */ }
+upIn.addEventListener('input', () => { try { localStorage.setItem('jax_hand_up_mm', upIn.value); } catch (e) { /* private mode */ } });
+function tableSeen(msg) {                 // what the camera measured: offered, never taken by itself
+  const m = /table(?: height: shoulder axis -> table| is at)? ([\d.]+) cm/.exec(msg || ''), b = $('table-seen');
+  if (!m) return;
+  b.hidden = Math.abs(parseFloat(m[1]) - parseFloat(tableIn.value)) < 0.05;
+  b.textContent = `카메라로는 ${m[1]} cm → 넣기`;
+  b.onclick = () => { tableIn.value = m[1]; b.hidden = true; tableChanged(); };
+}
 $('cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
+$('lower').addEventListener('click', () => {
+  if (confirm('팔이 올라온 길을 거꾸로 내려옵니다. 쥔 큐브는 집은 자리에 놓습니다.\n그 길에 손이나 물건이 없나요?')) send({ cmd: 'lower' });
+});
+$('release').addEventListener('click', () => {
+  if (confirm('팔을 손으로 받쳤나요? 힘이 풀려 떨어집니다.\n(손의 서보는 그대로 버팁니다)')) send({ cmd: 'release' });
+});
 $('grasp').addEventListener('click', () => {
-  const cmd = { cmd: 'grasp', source };
+  const cmd = { cmd: 'grasp', source, table_cm: parseFloat($('table-cm').value), hand_up_mm: parseFloat($('hand-up').value) };
   lastStage = '';
   if (source === 'manual') {
     for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
@@ -152,6 +179,7 @@ function setTab(v) {
 }
 for (const el of $('tabs').children) el.addEventListener('click', () => setTab(el.dataset.v));
 initCtl(send, () => st);
+tableChanged();
 try { setTab(sessionStorage.getItem('jax_tab') || 'main'); } catch (e) { setTab('main'); }
 
 function setSource(v) {
@@ -161,8 +189,9 @@ function setSource(v) {
 }
 
 function showReply(m) {
-  if (m.cmd === 'grasp_result') busy.delete('grasp');
+  if (m.cmd === 'grasp_result') { busy.delete('grasp'); busy.delete('lower'); }
   else busy.delete(m.cmd);
+  if (m.cmd === 'init' || m.cmd === 'grasp_result') tableSeen(m.message);
   const el = $('reply');
   // a grasp result message already starts with its stage ("done: cube held up ...")
   el.textContent = m.cmd === 'grasp_result' ? (m.message || m.stage) : m.message ? `${m.cmd}: ${m.message}` : m.cmd;
@@ -188,7 +217,7 @@ function nextStep(s) {
   const fb = s.ctl_stale && !s.ctl_stale.fb ? s.ak45_fb || [] : [];
   const deaf = fb.filter((r) => r.age === null || r.cur === null).map((r) => r.id);
   if (deaf.length) return [`AK45 ${deaf.join(', ')} 피드백 없음 → 모터 전원·CAN 선 확인 (Init 안 됨)`, 'bad'];
-  if (can.estop) return ['STOP 상태 → Init 으로 풀기', 'bad'];
+  if (can.estop) return ['STOP 상태 → 내리기 또는 힘 풀기', 'bad'];
   if (!can.armed) return ['Init 필요 (CAN 노랑 = AK45 arm 전)', ''];
   if (!s.camera) return ['카메라 영상 없음', 'bad'];
   return ['준비됨', 'ok'];
@@ -213,11 +242,11 @@ function render(s) {
     : g.last.stage === 'canceled' ? 'warn' : 'bad');
   // what each dot means (hover) and the one next step, in words
   mode.title = real ? '실물 로봇 모드 — 노랑은 "실제 로봇" 표시 (고장 아님)' : 'MuJoCo 시뮬';
-  const notArmed = Object.values(can.motors || {}).some((b) => b === 'NotArmed' || b === 'NeedsRearm');
+  const notArmed = Object.values(can.motors || {}).some((b) => b === 'NotArmed' || b === 'Released' || b === 'NeedsRearm');
   $('d-can').title = s.stale.can || can.level === 'none' ? 'can_node 응답 없음'
     : can.level === 'error' ? 'CAN 오류 (버스·모터)' : can.level === 'warn'
       ? (notArmed ? 'AK45 가 아직 arm 안 됨 — Init 하면 초록' : 'CAN 경고 (제어 탭 AK45 표)') : 'CAN 정상';
-  $('d-armed').title = s.stale.can ? '' : can.estop ? 'STOP 상태 (풀기: Init)' : can.armed ? 'armed' : 'arm 안 됨 — Init 필요';
+  $('d-armed').title = s.stale.can ? '' : can.estop ? 'STOP 상태 (내리기 / 힘 풀기 / Init)' : can.armed ? 'armed' : 'arm 안 됨 — Init 필요';
   $('d-grasp').title = g.running ? `잡는 중: ${g.stage}` : g.last ? `마지막 잡기: ${g.last.message}` : '';
   const [hint, hcls] = real ? nextStep(s) : ['', ''];
   $('hint').textContent = hint;
@@ -227,12 +256,20 @@ function render(s) {
   const mark = $('init-mark');
   mark.textContent = busy.has('init') ? '…' : armed ? '✓' : '';
   mark.className = busy.has('init') ? 'warn' : 'ok';
-  const graspBusy = g.running || busy.has('grasp');
+  $('init-only').textContent = initCmd().skip_servos ? '팔만' : '';
+  const stm = s.stm || {}, strip = $('stm');
+  document.body.classList.toggle('stm', !!(stm.lost || stm.was_lost));
+  strip.className = stm.lost ? '' : 'warn';
+  strip.textContent = stm.lost ? 'STM 응답 없음 — 손은 화면과 다를 수 있습니다' + (stm.was_lost ? ' (STM 을 리셋하세요)' : '')
+    : stm.was_lost ? 'STM 이 다시 응답합니다 — 손이 움직일 수 있으니 치우고 Init (팔만 끄기)' : '';
+  const graspBusy = g.running || busy.has('grasp') || busy.has('lower');
   $('init').disabled = graspBusy || busy.has('init');
   $('reset').disabled = graspBusy || busy.has('reset');
   $('grasp').disabled = graspBusy;
   $('cancel').disabled = !graspBusy;
-  for (const id of ['init', 'reset', 'grasp', 'cancel']) $(id).classList.toggle('busy', busy.has(id));
+  $('lower').disabled = graspBusy || s.stale.can || !can.armed;
+  $('release').disabled = graspBusy || s.stale.can || !can.armed;
+  for (const id of ['init', 'reset', 'grasp', 'cancel', 'lower', 'release']) $(id).classList.toggle('busy', busy.has(id));
 
   // stage bar: raise settle push grasp return done
   const segs = $('stage').children;
@@ -253,7 +290,7 @@ function render(s) {
     tile.classList.toggle('stale', s.stale.ak45);
     const sm = tile.querySelector('small');
     sm.className = s.stale.can || !blk ? '' : blk === 'None' ? 'ok'
-      : blk === 'NotArmed' ? '' : blk === 'NeedsRearm' ? 'warn' : 'bad';
+      : blk === 'NotArmed' || blk === 'Released' ? '' : blk === 'NeedsRearm' ? 'warn' : 'bad';
     sm.title = blk || '';
     // status line from can_node (/can/status + /can/ak45/feedback): there before Init, when the angle is not
     const fb = !s.ctl_stale.fb && (s.ak45_fb || []).find((r) => r.id === i + 1);

@@ -254,16 +254,17 @@ def test_stop_signals_the_launch_once_not_its_nodes(tmp_path):
     assert child.read_text() == "1"                               # one SIGINT, from the "launch"
 
 
-def test_can_info_listen_only_and_up_clears_it():
+def test_can_info_listen_only_and_up_clears_it(monkeypatch):
     """can0 left in listen-only (a first look at the real bus) would look up while nothing can be sent."""
     from jax_web import stack as st
+    monkeypatch.setattr("os.geteuid", lambda: 1000)          # not root: sudo
     text = ("5: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 16 qdisc pfifo_fast state UP mode DEFAULT group default qlen 1000\n"
             "    can <LISTEN-ONLY> state ERROR-ACTIVE restart-ms 0\n      bitrate 1000000 sample-point 0.750\n")
 
     class R:
         returncode, stdout = 0, text
     assert st.can_info(lambda *a, **k: R())["listen_only"] is True
-    assert "listen-only off" in st.CAN_UP_SH
+    assert "listen-only off" in st._can_up_sh()
     seen = []
 
     def run(argv, **k):
@@ -272,3 +273,18 @@ def test_can_info_listen_only_and_up_clears_it():
     ok, msg = st.can_up(run)                                          # up, but listen-only: it must be taken down first
     sh = [a[-1] for a in seen if a[0] in ("sudo", "pkexec")][0]
     assert ok and "down" in sh and "listen-only off" in sh
+
+
+def test_can_up_as_root_needs_no_sudo_and_takes_the_sample_point(monkeypatch):
+    """compose.yaml's real container: root with NET_ADMIN, no sudo in the image."""
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    monkeypatch.setenv("CAN_SAMPLE_POINT", "0.875")
+    run = fake_run({"ip -details link show can0": (0, IP_DOWN), "sh -c": (0, "")})
+    ok, msg = can_up(run)
+    sent = [c for c in run.calls if c[0] == "sh"]
+    assert ok and len(sent) == 1 and "bitrate 1000000 sample-point 0.875" in sent[0][2], (msg, run.calls)
+    monkeypatch.setattr("os.geteuid", lambda: 1000)
+    monkeypatch.setenv("CAN_SAMPLE_POINT", "; rm -rf /")                       # only a number goes into a shell command
+    run = fake_run({"ip -details link show can0": (0, IP_DOWN), "sudo -n": (0, "")})
+    assert can_up(run)[0]
+    assert not any("rm -rf" in " ".join(c) or c[0] == "sh" for c in run.calls)

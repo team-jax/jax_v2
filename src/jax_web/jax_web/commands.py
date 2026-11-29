@@ -3,8 +3,7 @@
 stop, reset, init, grasp and cancel (the main page) plus the control page's can_up, stack_start, stack_stop,
 stack_restart (start / restart take an optional bool "camera") and joint (2026-11-29: one joint by hand, robot
 degrees; refused outside the joint table's effective limit, never clamped; the device nodes and can_node check
-again), servo {id, zero} (one servo's zero: power it / move it, at most 5 deg from the zero now) and preset_save (REAL
-only). reset and grasp source=sim_truth need SIM mode. One grasp at a time: a grasp is reserved the moment check() lets it through (a double click sends the second one before the first
+again) and zero_here (REAL only: the servos' pose now becomes their zero, saved to preset.json), lower (the arm goes back the way it came) and release (the arm goes limp). reset and grasp source=sim_truth need SIM mode. One grasp at a time: a grasp is reserved the moment check() lets it through (a double click sends the second one before the first
 goal is accepted) and stays until grasp_ended(). When the client that sent the running grasp has no connection for
 DISCONNECT_CANCEL_S, due_cancel() says so once and web_node cancels the goal (the arm holds where it is).
 Client ids are chosen by the browser and kept across reconnects (sessionStorage).
@@ -12,14 +11,17 @@ Client ids are chosen by the browser and kept across reconnects (sessionStorage)
 import math
 from dataclasses import dataclass, field
 
+from jax_policy.table_shift import D_MAX_M, D_MIN_M
+
 ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint",
-           "servo", "preset_save")
+           "zero_here", "lower", "release")
 CONTROL = ("can_up", "stack_start", "stack_stop", "stack_restart")
 STARTS = ("stack_start", "stack_restart")      # optional "camera": true/false (absent: web_node's stack_camera)
 FINGER_SERVO_IDS = range(0, 6)       # finger_node: servo 0-5; servo_node: 6-9 (jax_devices.device_node)
 SOURCES = ("vision", "sim_truth", "manual")
 MANUAL_XY_MAX_M = 0.3
 MANUAL_YAW_MAX_DEG = 45.0
+HAND_UP_MAX_MM = 10.0        # jax_robot.grasp_logic HAND_UP_MAX_M
 DISCONNECT_CANCEL_S = 2.0
 RUNNING = "grasp already running"
 
@@ -40,9 +42,18 @@ def _number(v, limit):
     return v if math.isfinite(v) and abs(v) <= limit else None
 
 
+def _table(cmd):
+    """(table_d_m, "") from the optional table_cm (shoulder axis -> table top); 0.0 = the trained height. (None, why)."""
+    if "table_cm" not in cmd:
+        return 0.0, ""
+    v = _number(cmd["table_cm"], 1000.0)
+    if v is None or not 100 * D_MIN_M - 1e-6 <= v <= 100 * D_MAX_M + 1e-6:
+        return None, f"table height: a number within {100 * D_MIN_M:g}..{100 * D_MAX_M:g} cm, not {cmd['table_cm']!r}"
+    return v / 100.0, ""
+
+
 class CommandGate:
-    def __init__(self, joint_table=None, servo_cal=None):
-        self.cal = servo_cal          # jax_web.servo_cal.ServoCal: the servo zeros in use
+    def __init__(self, joint_table=None):
         self.table = joint_table      # jax_common JointTable: the joint command's names and limits
         self.grasp_client = None      # client whose grasp is reserved / running
         self.cancel_sent = False
@@ -70,13 +81,17 @@ class CommandGate:
             for k, v in args.items():
                 if not isinstance(v, bool):
                     return Decision(False, "init", {}, f"{k}: true or false, not {v!r}")
-            return Decision(True, "init", args)
-        if name == "servo":
-            return self._servo(cmd)
-        if name == "preset_save":
+            args["table_d_m"], why = _table(cmd)
+            return Decision(False, "init", {}, why) if why else Decision(True, "init", args)
+        if name == "zero_here":
             if mode != "REAL":
-                return Decision(False, "preset_save", {}, "preset: not in SIM (it is the real robot's)")
-            return Decision(True, "preset_save")
+                return Decision(False, "zero_here", {}, "preset: not in SIM (it is the real robot's)")
+            return Decision(True, "zero_here")
+        if name == "release":
+            return Decision(True, "release")
+        if name == "lower":                        # a run like a grasp: cancel, STOP and a closed page stop it
+            self.grasp_client, self.cancel_sent = client_id, False
+            return Decision(True, "lower", {"source": "lower", "dx": 0.0, "dy": 0.0, "yaw": 0.0})
         if name in STARTS:
             camera = cmd.get("camera")
             if "camera" in cmd and not isinstance(camera, bool):
@@ -87,19 +102,6 @@ class CommandGate:
         if name == "joint":
             return self._joint(cmd)
         return self._grasp(cmd, mode, client_id)
-
-    def _servo(self, cmd):
-        if self.cal is None:
-            return Decision(False, "servo", {}, "no servo table")
-        i, zero = cmd.get("id"), _number(cmd.get("zero"), math.inf)
-        if isinstance(i, bool) or not isinstance(i, int) or i not in self.cal.zeros:
-            return Decision(False, "servo", {}, f"no servo {i!r}")
-        if zero is None:
-            return Decision(False, "servo", {}, "zero: a finite number")
-        why = self.cal.problem(i, zero)
-        if why:
-            return Decision(False, "servo", {}, why)
-        return Decision(True, "servo", {"id": i, "zero": zero})
 
     def _joint(self, cmd):
         if self.table is None:
@@ -126,7 +128,13 @@ class CommandGate:
             return Decision(False, "grasp", {}, f"bad source: {source!r}")
         if source == "sim_truth" and mode != "SIM":
             return Decision(False, "grasp", {}, "sim_truth: SIM only")
-        args = {"source": source, "dx": 0.0, "dy": 0.0, "yaw": 0.0}
+        table, why = _table(cmd)
+        if why:
+            return Decision(False, "grasp", {}, why)
+        up = _number(cmd.get("hand_up_mm", 0), HAND_UP_MAX_MM)
+        if up is None or up < 0:
+            return Decision(False, "grasp", {}, f"hand_up_mm: a number within 0..{HAND_UP_MAX_MM:g} mm")
+        args = {"source": source, "dx": 0.0, "dy": 0.0, "yaw": 0.0, "table_d_m": table, "hand_up_m": up / 1000.0}
         if source == "manual":
             for key, limit in (("dx", MANUAL_XY_MAX_M), ("dy", MANUAL_XY_MAX_M), ("yaw", MANUAL_YAW_MAX_DEG)):
                 if key in cmd:

@@ -20,7 +20,16 @@ import time
 
 CAN_IF = "can0"
 TXQUEUELEN = 1000
-CAN_UP_SH = f"ip link set {CAN_IF} type can bitrate 1000000 listen-only off && ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
+
+
+def _can_up_sh():
+    """Optional env CAN_SAMPLE_POINT (0.5..0.95): the real STM's frames break at the kernel's 75 % (ARCHITECTURE §9 #18)."""
+    sp = os.environ.get("CAN_SAMPLE_POINT", "")
+    sp = f" sample-point {sp}" if re.fullmatch(r"0\.[5-9]\d{0,2}", sp) else ""
+    return (f"ip link set {CAN_IF} type can bitrate 1000000{sp} listen-only off && "
+            f"ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up")
+
+
 QLEN_SH = f"ip link set {CAN_IF} txqueuelen {TXQUEUELEN}"
 STACK_EXES = ("can_node", "init_service", "robot_service")      # a running stack has these
 STACK_NODES = ("can_node", "robot_state_publisher", "realsense2_camera_node", "vision_node", "ak45_node",
@@ -58,14 +67,15 @@ def can_up(run=subprocess.run):
     if info["up"] and (info["qlen"] or 0) >= TXQUEUELEN and not info["listen_only"]:
         return True, f"{CAN_IF} already up"
     if info["up"] and info["listen_only"]:      # a first look at the bus: nothing can be sent, so down is safe
-        sh, done = f"ip link set {CAN_IF} down && {CAN_UP_SH}", f"{CAN_IF} up (listen-only off)"
+        sh, done = f"ip link set {CAN_IF} down && {_can_up_sh()}", f"{CAN_IF} up (listen-only off)"
         hint = f"sudo sh -c '{sh}'"
     elif info["up"]:                   # up by hand with the default qlen 10: bursts drop frames (bitrate is fixed while up)
         sh, done, hint = QLEN_SH, f"{CAN_IF} txqueuelen {TXQUEUELEN}", f"sudo {QLEN_SH}"
     else:
-        sh, done = CAN_UP_SH, f"{CAN_IF} up"
+        sh, done = _can_up_sh(), f"{CAN_IF} up"
         hint = f"sudo ip link set {CAN_IF} type can bitrate 1000000 listen-only off && sudo ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
-    for argv, how in ((["sudo", "-n", "sh", "-c", sh], "sudo -n"),
+    root = [(["sh", "-c", sh], "root")] if os.geteuid() == 0 else []
+    for argv, how in (*root, (["sudo", "-n", "sh", "-c", sh], "sudo -n"),
                       (["pkexec", "sh", "-c", sh], "pkexec")):
         try:
             r = run(argv, capture_output=True, text=True, timeout=90)

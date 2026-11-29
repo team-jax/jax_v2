@@ -31,7 +31,8 @@ def test_allowed_commands_map_to_actions(g):
     d = g.check({"cmd": "init"}, "REAL", "a", T0)
     assert d.ok and d.action == "init"
     d = grasp(g, source="vision")
-    assert d.ok and d.action == "grasp" and d.args == {"source": "vision", "dx": 0.0, "dy": 0.0, "yaw": 0.0}
+    assert d.ok and d.action == "grasp" and d.args == {"source": "vision", "dx": 0.0, "dy": 0.0, "yaw": 0.0,
+                                                         "table_d_m": 0.0, "hand_up_m": 0.0}
 
 
 def test_reset_rejected_in_real(g):
@@ -70,7 +71,8 @@ def test_init_and_reset_rejected_while_grasping(g):
 
 def test_manual_needs_numbers_in_range(g):
     ok = grasp(g, source="manual", dx=0.05, dy=-0.1, yaw=30)
-    assert ok.ok and ok.args == {"source": "manual", "dx": 0.05, "dy": -0.1, "yaw": 30.0}
+    assert ok.ok and ok.args == {"source": "manual", "dx": 0.05, "dy": -0.1, "yaw": 30.0, "table_d_m": 0.0,
+                                  "hand_up_m": 0.0}
     g.grasp_ended()
     for bad in ({"dx": 0.5}, {"dy": -0.31}, {"yaw": 46}, {"dx": "0.1"}, {"dx": float("nan")}, {"yaw": True},
                 {"dx": None}):
@@ -216,79 +218,88 @@ def test_stack_restart_and_camera_choice(gt):
 
 def test_init_may_skip_the_table_check(gt):
     # 2026-11-29: "table not seen" while the camera mount is not set yet (JAX_XACRO_ARGS): Init without the table check
-    assert gt.check({"cmd": "init"}, "REAL", "a", T0).args == {"skip_table": False, "skip_servos": False}   # default: check
-    assert gt.check({"cmd": "init", "skip_table": True}, "REAL", "a", T0).args == {"skip_table": True, "skip_servos": False}
+    assert gt.check({"cmd": "init"}, "REAL", "a", T0).args == {"skip_table": False, "skip_servos": False, "table_d_m": 0.0}   # default: check
+    assert gt.check({"cmd": "init", "skip_table": True}, "REAL", "a", T0).args == {"skip_table": True, "skip_servos": False, "table_d_m": 0.0}
     for bad in ("true", 1, None):
         d = gt.check({"cmd": "init", "skip_table": bad}, "REAL", "a", T0)
         assert not d.ok and "skip_table" in d.reason, bad
 
 
 # ---------------------------------------------------------------------- servo calibration
-def cal_gate():
+def table():
     import os
     from jax_common.joints import JointTable
-    from jax_web.servo_cal import ServoCal
-    t = JointTable.load(os.path.join(os.path.dirname(__file__), "..", "..", "jax_common", "config", "joints.yaml"))
-    cal = ServoCal(t, "")
-    gate = CommandGate(joint_table=t, servo_cal=cal)
-    gate.client_connected("a", T0)
-    return gate, cal
+    return JointTable.load(os.path.join(os.path.dirname(__file__), "..", "..", "jax_common", "config", "joints.yaml"))
 
 
 def test_init_skip_servos():
-    g, _ = cal_gate()
-    assert g.check({"cmd": "init"}, "REAL", "a", T0).args == {"skip_table": False, "skip_servos": False}
+    g = CommandGate(joint_table=table())
+    assert g.check({"cmd": "init"}, "REAL", "a", T0).args == {"skip_table": False, "skip_servos": False, "table_d_m": 0.0}
     d = g.check({"cmd": "init", "skip_servos": True, "skip_table": True}, "REAL", "a", T0)
-    assert d.ok and d.args == {"skip_table": True, "skip_servos": True}
+    assert d.ok and d.args == {"skip_table": True, "skip_servos": True, "table_d_m": 0.0}
     assert not g.check({"cmd": "init", "skip_servos": 1}, "REAL", "a", T0).ok
 
 
-def test_servo_power_and_trim():
-    g, cal = cal_gate()
-    d = g.check({"cmd": "servo", "id": 2, "zero": 90}, "REAL", "a", T0)                  # power: the zero as it is
-    assert d.ok and d.args == {"id": 2, "zero": 90.0}
-    assert g.check({"cmd": "servo", "id": 2, "zero": 95}, "REAL", "a", T0).ok
-    d = g.check({"cmd": "servo", "id": 2, "zero": 95.5}, "REAL", "a", T0)                # more than 5 deg at once
-    assert not d.ok and "5" in d.reason
-    cal.zeros[2] = 95.0
-    assert g.check({"cmd": "servo", "id": 2, "zero": 100}, "REAL", "a", T0).ok
-    assert not g.check({"cmd": "servo", "id": 3, "zero": -0.5}, "REAL", "a", T0).ok      # tip: table zero 0, servo 0..180
-    for bad in ({"id": 10}, {"id": -1}, {"id": True}, {"id": "2"}, {"id": 2, "zero": "90"}, {"id": 2, "zero": None},
-                {"id": 2, "zero": float("nan")}, {"zero": 90}):
-        assert not g.check(dict({"cmd": "servo"}, **bad), "REAL", "a", T0).ok, bad
-
-
-def test_servo_commands_wait_for_the_grasp_and_save_is_real_only():
-    g, _ = cal_gate()
-    assert g.check({"cmd": "preset_save"}, "REAL", "a", T0).ok
-    d = g.check({"cmd": "preset_save"}, "SIM", "a", T0)
+def test_zero_here_is_real_only_and_waits_for_the_grasp():
+    g = CommandGate(joint_table=table())
+    assert g.check({"cmd": "zero_here"}, "REAL", "a", T0).ok
+    d = g.check({"cmd": "zero_here"}, "SIM", "a", T0)
     assert not d.ok and "SIM" in d.reason
     g.grasp_started("a")
-    assert not g.check({"cmd": "servo", "id": 2, "zero": 90}, "REAL", "a", T0).ok
-    assert not g.check({"cmd": "preset_save"}, "REAL", "a", T0).ok
+    assert not g.check({"cmd": "zero_here"}, "REAL", "a", T0).ok
 
 
-def test_cal_vectors_rows_and_file(tmp_path):
+def test_zeros_here_is_the_angle_the_servo_stands_at(tmp_path):
+    """2026-11-29: the hand was straightened with the manual moves and saved, but the file kept the old zeros."""
     import os
-    from jax_common.joints import JointTable
     from jax_web.servo_cal import ServoCal
-    t = JointTable.load(os.path.join(os.path.dirname(__file__), "..", "..", "jax_common", "config", "joints.yaml"))
     p = str(tmp_path / "preset.json")
-    cal = ServoCal(t, p)
-    assert cal.device(5) == ("finger", [90.0, 90.0, 90.0, 0.0, 0.0, 0.0]) and cal.device(6) == ("servo", [175.0, 90.0, 90.0, 90.0])
-    assert cal.device(1, zero=91.0)[1][1] == 91.0 and cal.zeros[1] == 90.0         # asking does not change anything
-    cal.set(1, 91.0)
-    assert cal.snapshot()["unsaved"] == [1]
-    ok, msg = cal.save()
-    assert ok and os.path.isfile(p) and cal.snapshot()["unsaved"] == []
-    assert ServoCal(t, p).zeros[1] == 91.0                                         # the next start reads it
-    cal.set(6, 168.0)
-    row = [r for r in cal.snapshot()["rows"] if r["id"] == 6][0]
-    assert row["lo"] == -168.0 and "-172.2" in row["warn"]                         # the policy turns F_ROT that far
-    cal.set(9, 65.0)                                                               # measured 2026-11-29: 3.6 deg short
-    warns = {r["id"]: r["warn"] for r in cal.snapshot()["rows"]}
-    assert "-68.6" in warns[9] and not any(w for i, w in warns.items() if i not in (6, 9))
-    cal.reload()
-    assert cal.zeros[6] == 175.0
-    ok, msg = ServoCal(t, "").save()
+    cal = ServoCal(table(), p)
+    pose = {"hand_base_to_finger_2_1": -40.0, "finger_1_2_to_finger_2_2": 10.0, "finger_3_1_to_finger_3_2": 5.0,
+            "wrist_pitch_to_wrist_yaw": 25.0, "hand_base_to_rotation_base": 0.0}
+    zeros, why = cal.zeros_here(pose)
+    assert why == "" and zeros == {0: 90.0, 1: 50.0, 2: 90.0, 3: 0.0, 4: 10.0, 5: 5.0, 6: 175.0, 7: 90.0, 8: 90.0, 9: 65.0}
+    assert cal.zeros[1] == 90.0 and not os.path.exists(p)                        # asking changes nothing
+    ok, _ = cal.save(zeros)
+    assert ok and ServoCal(table(), p).zeros == zeros                             # the next start reads it
+    again, _ = cal.zeros_here({j: 0.0 for j in pose})                             # now at 0: pressing again changes nothing
+    assert again == zeros
+    row = [r for r in cal.snapshot()["rows"] if r["id"] == 9][0]
+    assert row["warn"] == "" and not any(r["warn"] for r in cal.snapshot()["rows"])   # the chain reaches everything
+    cal.zeros[9] = 50.0
+    assert "55.5" in [r for r in cal.snapshot()["rows"] if r["id"] == 9][0]["warn"]
+    ok, msg = ServoCal(table(), "").save(zeros)
     assert not ok and "JAX_PRESET" in msg
+    assert cal.zeros_here({"finger_1_1_to_finger_1_2": -5.0})[0] is None          # servo 3 stands at 0: -5 is not a pose
+
+
+def test_lower_is_a_run_like_a_grasp_and_release_waits_for_stop(g):
+    d = g.check({"cmd": "lower"}, "REAL", "a", T0)
+    assert d.ok and d.action == "lower" and d.args["source"] == "lower"
+    for cmd in ({"cmd": "lower"}, {"cmd": "release"}, {"cmd": "grasp", "source": "vision"}):      # one run at a time
+        assert not g.check(cmd, "REAL", "b", T0).ok
+    g.grasp_ended()
+    d = g.check({"cmd": "release"}, "REAL", "a", T0)
+    assert d.ok and d.action == "release"
+    assert g.check({"cmd": "grasp", "source": "vision"}, "REAL", "a", T0).ok                       # release reserved nothing
+
+
+def test_table_height_goes_with_init_and_grasp(g):
+    assert g.check({"cmd": "init", "table_cm": 48.5}, "REAL", "a", T0).args["table_d_m"] == pytest.approx(0.485)
+    assert g.check({"cmd": "init"}, "REAL", "a", T0).args["table_d_m"] == 0.0             # the trained height
+    for bad in (42.0, 51.5, "48", True, None, float("nan")):
+        for cmd in ({"cmd": "init"}, {"cmd": "grasp", "source": "vision"}):
+            d = g.check(dict(cmd, table_cm=bad), "REAL", "a", T0)
+            assert not d.ok and "42.25" in d.reason, (cmd, bad, d)
+    d = g.check({"cmd": "grasp", "source": "vision", "table_cm": 43.0}, "REAL", "a", T0)
+    assert d.ok and d.args["table_d_m"] == pytest.approx(0.43)
+
+
+def test_hand_clearance_goes_with_the_grasp(g):
+    assert g.check({"cmd": "grasp", "source": "vision", "hand_up_mm": 5}, "REAL", "a", T0).args["hand_up_m"] == pytest.approx(0.005)
+    g.grasp_ended()
+    assert g.check({"cmd": "grasp", "source": "vision"}, "REAL", "a", T0).args["hand_up_m"] == 0.0
+    g.grasp_ended()
+    for bad in (-1, 11, "5", None, True):
+        d = g.check({"cmd": "grasp", "source": "vision", "hand_up_mm": bad}, "REAL", "a", T0)
+        assert not d.ok and "0..10 mm" in d.reason, (bad, d)

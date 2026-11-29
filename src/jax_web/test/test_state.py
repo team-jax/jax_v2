@@ -176,3 +176,31 @@ def test_host_status_passes_through(m):
               {"state": "running", "pid": 7, "log": ["a"]})
     h = m.snapshot(T0)["host"]
     assert h["can0"]["up"] is True and h["stack"]["state"] == "running"
+
+
+# ------------------------------------------------------------- STM not answering (spec 2026-11-29 stop-recovery)
+def test_stm_lost_when_the_bus_lives_but_no_pressure_comes(m):
+    assert m.snapshot(T0)["stm"] == {"lost": False, "was_lost": False}         # no bus: not the STM's fault
+    m.on_can_status(0, {}, T0)
+    m.on_ak45_feedback([1], [0.0], [0.0], [30], [0], [0.01], [True], T0)
+    assert m.snapshot(T0)["stm"]["lost"] is True                               # never heard of it
+    m.on_pressure([0.0] * 6, T0)
+    assert m.snapshot(T0)["stm"]["lost"] is False
+    m.on_can_status(0, {}, T0 + 2.0)
+    m.on_ak45_feedback([1], [0.0], [0.0], [30], [0], [0.01], [True], T0 + 2.0)
+    s = m.snapshot(T0 + 2.0)["stm"]
+    assert s["lost"] is True and s["was_lost"] is False                        # late, not dead
+
+
+def test_stm_that_was_dead_asks_for_an_init_with_the_servos(m):
+    m.on_pressure([0.0] * 6, T0)
+    m.on_pressure([0.0] * 6, T0 + 12.0)
+    assert m.snapshot(T0 + 12.0)["stm"]["was_lost"] is True
+    m.on_servo_init()
+    assert m.snapshot(T0 + 12.0)["stm"]["was_lost"] is False
+
+
+def test_init_services_connection_probe_is_not_shown_as_a_command(m):
+    m.on_command_result("servo", False, [], "empty command", T0)
+    m.on_command_result("servo", True, [9], "", T0)
+    assert [r["sent"] for r in m.snapshot(T0)["results"]] == [[9]]

@@ -8,6 +8,8 @@ import math
 from jax_robot.grasp_logic import gripped
 
 SIM_FRESH_S = 2.0        # /sim/status (sim_node) received within this -> SIM mode, else REAL
+STM_LATE_S = 1.5         # no pressure frame (STM) for this long while the bus lives -> "STM not answering"
+STM_DEAD_S = 10.0        # ... for this long: after it the hand may stand anywhere until an Init with the servos
 STALE_S = 1.0            # an input older than this is stale (shown grey / red in the page)
 LEVELS = {0: "ok", 1: "warn", 2: "error", 3: "error"}   # diagnostic_msgs/DiagnosticStatus (3 = STALE)
 AK45_IDS = ("1", "2", "3", "4")
@@ -26,6 +28,7 @@ class StateModel:
         self.can_t, self.can_level, self.can_values = None, None, {}
         self.ak45_t, self.ak45_rad = None, [None] * 4
         self.pressure_t, self.pressure_n = None, [0.0] * 6
+        self.stm_was_dead = False
         self.vision_t, self.cube = None, {"valid": False, "x": 0.0, "y": 0.0, "yaw": 0.0, "base": None}
         self.camera_t = None
         self.joints = {}
@@ -53,7 +56,13 @@ class StateModel:
         self.ak45_t = now
 
     def on_pressure(self, force_n, now):
+        if self.pressure_t is not None and now - self.pressure_t > STM_DEAD_S:
+            self.stm_was_dead = True
         self.pressure_t, self.pressure_n = now, [float(v) for v in force_n]
+
+    def on_servo_init(self):
+        """An /init that sent every servo to its start pose: the page's hand is the real one again."""
+        self.stm_was_dead = False
 
     def on_vision(self, valid, doc_xy, yaw_deg, now, base_xyz=None):
         """doc_xy: cube centre in the document frame (shown as numbers); base_xyz: the same in base_link (3D view
@@ -105,6 +114,8 @@ class StateModel:
         self.raw_t, self.raw = now, [int(b) for b in data]
 
     def on_command_result(self, src, accepted, sent, reason, now):
+        if reason == "empty command":            # init_service asking "are you there?": not somebody's command
+            return
         self.results.append((now, str(src), bool(accepted), [int(i) for i in sent], str(reason)))
         del self.results[:-RESULTS_KEPT]
 
@@ -118,7 +129,12 @@ class StateModel:
         stale = {"can": not _fresh(self.can_t, now, STALE_S),
                  "ak45": not _fresh(self.ak45_t, now, STALE_S),
                  "pressure": not _fresh(self.pressure_t, now, STALE_S)}
+        bus = not stale["can"] and _fresh(self.fb_t, now, STALE_S) and any(r["age"] is not None and r["age"] < STALE_S
+                                                                            for r in self.fb)
+        stm = {"lost": bus and not _fresh(self.pressure_t, now, STM_LATE_S),
+               "was_lost": self.stm_was_dead or (self.pressure_t is not None and now - self.pressure_t > STM_DEAD_S)}
         return {
+            "stm": stm,
             "mode": "SIM" if _fresh(self.sim_t, now, SIM_FRESH_S) else "REAL",
             "can": {"level": "none" if self.can_level is None else LEVELS.get(self.can_level, "error"),
                     "armed": v.get("armed") == "true", "estop": v.get("estop") == "true",

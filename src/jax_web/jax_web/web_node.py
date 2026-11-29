@@ -54,7 +54,7 @@ from jax_interfaces.srv import Init, SetPreset, SimReset
 from jax_robot.grasp_logic import base_to_doc, doc_to_base
 from jax_web import stack as stack_mod
 from jax_web.reach import Reach
-from jax_web.servo_cal import ServoCal
+from jax_web.servo_cal import FINGER_IDS, SERVO_IDS, ServoCal
 from jax_web.commands import CONTROL, CommandGate
 from jax_web.state import STALE_S, StateModel
 from jax_web.urdf import build_urdf, mesh_path, parse_xacro_args
@@ -158,6 +158,7 @@ class WebNode(Node):
         table = JointTable.load(default_table_path())
         self.manage_stack = bool(self.declare_parameter("manage_stack", True).value)
         self.stack_camera = bool(self.declare_parameter("stack_camera", True).value)   # the page may choose per start
+        self.stack_autostart = bool(self.declare_parameter("stack_autostart", False).value)   # compose.yaml: real
         state_dir = os.path.join(os.environ.get("ROS_HOME", os.path.expanduser("~/.ros")), "jax_web")
         os.makedirs(state_dir, exist_ok=True)
         self.stack = stack_mod.StackProcess(
@@ -216,6 +217,7 @@ class WebNode(Node):
         self.tf_listener = TransformListener(self.tf, self)
 
         self.estop = self.create_client(Trigger, "/can/estop")
+        self.release = self.create_client(Trigger, "/can/release")
         self.reset = self.create_client(SimReset, "/sim/reset")
         self.init = self.create_client(Init, "/init")
         self.action = ActionClient(self, Grasp, "/robot/grasp")
@@ -225,7 +227,7 @@ class WebNode(Node):
         self.cal = ServoCal(table, str(self.declare_parameter("preset_file", os.environ.get(preset.ENV, "")).value))
         if self.cal.error:
             self.get_logger().error(f"servo preset: {self.cal.error}")
-        self.gate = CommandGate(joint_table=table, servo_cal=self.cal)
+        self.gate = CommandGate(joint_table=table)
         self.set_preset = {dev: self.create_client(SetPreset, f"/{dev}/set_preset") for dev in ("finger", "servo")}
         self.joint_rows = [{"joint": j.joint, "name": j.name, "kind": j.kind, "id": j.id,
                             "dev": "ak45" if j.kind == "ak45" else "finger" if j.id < 6 else "servo",
@@ -325,7 +327,8 @@ class WebNode(Node):
     async def _grasp(self, client_id, args):
         if not await self._wait(self.action.server_is_ready, REACH_S):
             return False, "/robot/grasp not available"
-        goal = Grasp.Goal(cube_source=args["source"], dx_m=args["dx"], dy_m=args["dy"], yaw_deg=args["yaw"])
+        goal = Grasp.Goal(cube_source=args["source"], dx_m=args["dx"], dy_m=args["dy"], yaw_deg=args["yaw"],
+                          table_d_m=args.get("table_d_m", 0.0), hand_up_m=args.get("hand_up_m", 0.0))
         f = self.action.send_goal_async(goal, feedback_callback=self._on_feedback)
         if not await self._wait(f.done, REACH_S):
             # told the operator it failed: a goal accepted after all is canceled at once
@@ -388,21 +391,33 @@ class WebNode(Node):
         pub.publish(m)
         return True, f"{args['joint']} -> {math.degrees(args['rad']):.1f} deg sent (see command results)"
 
-    async def _servo(self, args):
-        """One servo to joint 0 with this zero: the device node gets the whole zero vector, then the joint command."""
+    async def _zero_here(self):
+        """The servos' pose now is 0 from now on: saved, then told to the device nodes, then joint 0 (= the same angle)."""
         with self.lock:
             snap = self.state.snapshot(time.monotonic())
         if snap["stale"]["can"] or not snap["can"]["armed"] or snap["can"]["estop"]:
-            return False, "not armed: Init first (a servo command would be refused)"
-        i, zero = args["id"], args["zero"]
-        dev, zeros = self.cal.device(i, zero)
-        ok, msg = await self._call(self.set_preset[dev], SetPreset.Request(preset_deg=zeros), REACH_S)
+            return False, "not armed: Init first"
+        old = dict(self.cal.zeros)
+        zeros, why = self.cal.zeros_here(snap["servo_deg"])
+        if zeros is None:
+            return False, why
+        changed = [i for i in zeros if zeros[i] != old[i]]
+        if not changed:
+            return True, "nothing to change"
+        ok, msg = self.cal.save(zeros)
         if not ok:
             return False, msg
-        self.cal.set(i, zero)
-        j = self.cal.joint(i)
-        ok, msg = self._send_joint({"dev": dev, "joint": j.joint, "rad": 0.0})
-        return ok, f"servo {i} ({j.name}) -> {zero:g} deg" if ok else msg
+        for dev, ids in (("finger", FINGER_IDS), ("servo", SERVO_IDS)):
+            if not any(i in ids for i in changed):
+                continue
+            ok, m = await self._call(self.set_preset[dev], SetPreset.Request(preset_deg=[zeros[i] for i in ids]), REACH_S)
+            if not ok:
+                return False, f"saved, but {dev}_node did not take it ({m}): Init again"
+        for i in changed:                  # joint 0 is the angle it stands at: the nodes know the servo again
+            j = self.cal.joint(i)
+            self._with(self.state.servo_deg.pop, j.joint, None)
+            self._send_joint({"dev": "finger" if i in FINGER_IDS else "servo", "joint": j.joint, "rad": 0.0})
+        return True, "0°로 저장: " + ", ".join(f"{i}번 {zeros[i]:g}°" for i in changed)
 
     @staticmethod
     def _stack_cmd(camera):
@@ -448,17 +463,20 @@ class WebNode(Node):
                                                REPLY_S["reset"])
                 elif d.action == "init":
                     ok, msg = await self._call(self.init, Init.Request(skip_table_check=d.args["skip_table"],
-                                                                       skip_servos=d.args["skip_servos"]),
+                                                                       skip_servos=d.args["skip_servos"],
+                                                                       table_d_m=d.args["table_d_m"]),
                                                REPLY_S["init"])
                     if ok:                     # /init puts the preset file's zeros into the device nodes
                         self.cal.reload()
-                elif d.action == "servo":
-                    ok, msg = await self._servo(d.args)
-                elif d.action == "preset_save":
-                    ok, msg = self.cal.save()
+                        if not d.args["skip_servos"] and "servos not moved" not in msg:
+                            self._with(self.state.on_servo_init)
+                elif d.action == "zero_here":
+                    ok, msg = await self._zero_here()
                 elif d.action == "joint":
                     ok, msg = self._send_joint(d.args)
-                elif d.action == "grasp":
+                elif d.action == "release":
+                    ok, msg = await self._call(self.release, Trigger.Request(), REPLY_S["stop"])
+                elif d.action in ("grasp", "lower"):
                     ok, msg = await self._grasp(client_id, d.args)
                     if not ok:
                         self.gate.grasp_ended()
@@ -661,6 +679,11 @@ class WebNode(Node):
         app.router.add_get("/ws", self.websocket)
         return app
 
+    async def _autostart(self):
+        """The stack with the page (compose.yaml: real). Nothing moves before Init."""
+        ok, msg = await self._control("stack_start", {})
+        self.get_logger().info(f"stack autostart: {'ok' if ok else 'failed'} {msg}")
+
     async def serve(self):
         self.loop = asyncio.get_running_loop()
         self.cmd_lock = asyncio.Lock()
@@ -673,6 +696,8 @@ class WebNode(Node):
         self.get_logger().info(f"web_node on http://{self.host}:{self.port}")
         periodic = [self._spawn(self._state_loop()), self._spawn(self._cancel_loop()), self._spawn(self._tf_loop()),
                     self._spawn(self._host_loop())]
+        if self.stack_autostart and self.manage_stack:
+            self._spawn(self._autostart())
         await done.wait()
         self.stopping = True
         for t in periodic:

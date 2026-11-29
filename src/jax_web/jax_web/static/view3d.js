@@ -82,6 +82,10 @@ export class View3D {
         const t = new THREE.Mesh(new THREE.BoxGeometry(2 * hx, 2 * hy, 2 * hz),
           new THREE.MeshStandardMaterial({ color: 0x2b2f35, roughness: 0.9 }));
         t.position.set(...s.table.center);
+        this.table = t;
+        this.tableZ = t.position.z;
+        this.setTable(this.tableDz || 0);
+        t.visible = !this.selected;
         this.scene.add(t);
       }
     } catch (e) { /* no table drawn */ }
@@ -122,16 +126,104 @@ export class View3D {
     if (this.ghostJoints) this.setGhost(this.ghostJoints);
   }
 
-  // joints: {name: rad} for every joint to show, or null to hide the copy
-  setGhost(joints) {
+  // joints: {name: rad} for every joint to show, or null to hide the copy; only: show just what this joint moves
+  setGhost(joints, only = null) {
     this.ghostJoints = joints;
     if (!this.ghost) return;
     this.ghost.visible = !!joints;
+    if (joints) {
+      const part = only && this.ghost.joints[only];
+      this.ghost.traverse((o) => { if (o.isMesh) o.visible = !part; });
+      if (part) part.traverse((o) => { if (o.isMesh) o.visible = true; });
+    }
     if (joints) for (const [name, v] of Object.entries(joints)) {
       const j = this.ghost.joints[name];
       if (j) j.setJointValue(v);
     }
     this.draw();
+  }
+
+  // Show which motor is meant: its own part in orange, its axis and a ring whose arrow is the + direction (drawn through
+  // everything). zoom: also bring the camera to it. null = nothing selected.
+  select(name, zoom = false) {
+    if (this.robot && name !== this.selected) {
+      for (const [o, m] of this.tinted || []) o.material = m;
+      if (this.gizmo) this.gizmo.removeFromParent();
+      this.tinted = []; this.gizmo = null; this.selected = name;
+      const j = name && this.robot.joints[name];
+      if (this.table) this.table.visible = !j;            // the hanging hand is behind the table's edge
+      this.frustum.visible = !j && !!this.frustumKey;
+      if (j) {
+        const own = (o) => { for (const c of o.children) if (!c.isURDFJoint) { if (c.isMesh) this.tinted.push([c, c.material]); own(c); } };
+        own(j);
+        const mat = this.pickMat = this.pickMat || new THREE.MeshStandardMaterial({ color: ORANGE, emissive: ORANGE, emissiveIntensity: 0.35 });
+        for (const [o] of this.tinted) o.material = mat;
+        this.gizmo = this.ring(this.size(name));
+        this.gizmo.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), j.axis.clone().normalize());
+        j.add(this.gizmo);
+      }
+    }
+    if (zoom && name) this.zoomTo(name);
+    this.draw();
+  }
+
+  setTable(dz) {                             // the drawn table at the entered height
+    this.tableDz = dz;
+    if (this.table) { this.table.position.z = this.tableZ + dz; this.draw(); }
+  }
+
+  // the servos' angles are what was sent, not measured: grey while the STM does not answer
+  handUnknown(v) {
+    const j = this.robot && this.robot.joints.under_arm_to_wrist_pitch;
+    if (!j || (!v && !this.greyed)) return;
+    const sel = this.selected;
+    if (v) {
+      const mat = this.greyMat = this.greyMat || new THREE.MeshStandardMaterial({ color: 0x4a4f57, transparent: true, opacity: 0.55 });
+      const fresh = [];
+      j.traverse((o) => { if (o.isMesh && o.renderOrder !== 10 && o.material !== mat && o.material !== this.pickMat) fresh.push(o); });
+      if (!fresh.length) return;
+      this.greyed = (this.greyed || []).concat(fresh.map((o) => [o, o.material]));
+      for (const o of fresh) o.material = mat;
+    } else {
+      if (sel) this.select(null);
+      for (const [o, m] of this.greyed) o.material = m;
+      this.greyed = null;
+      if (sel) this.select(sel);
+    }
+  }
+
+  size(name) { return /shoulder|upper_arm_to/.test(name) ? 0.11 : /wrist|rotation_base$/.test(name) ? 0.055 : 0.032; }
+
+  ring(r) {
+    const g = new THREE.Group(), m = new THREE.MeshBasicMaterial({ color: 0xffd23e, depthTest: false, transparent: true });
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(r, r * 0.06, 10, 48, Math.PI * 1.5), m);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(r * 0.2, r * 0.45, 16), m);
+    tip.position.set(0, -r, 0);                      // the arc's end (270 deg), pointing on along + (counter-clockwise about z)
+    tip.rotation.z = -Math.PI / 2;
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.04, r * 0.04, r * 2.6, 8), m);
+    pin.rotation.x = Math.PI / 2;
+    g.add(arc, tip, pin);
+    g.traverse((o) => { o.renderOrder = 10; });
+    return g;
+  }
+
+  zoomTo(name) {
+    const j = this.robot && this.robot.joints[name];
+    if (!j) return;
+    const p = j.getWorldPosition(new THREE.Vector3()), d = this.size(name) * 11 + 0.15;
+    const dir = new THREE.Vector3(-0.8, -0.5, 0.3).normalize();      // from the robot's right and front: nothing in between
+    const t0 = this.controls.target.clone(), c0 = this.camera.position.clone();
+    const c1 = p.clone().addScaledVector(dir, d), start = performance.now(), run = this.zoomRun = (this.zoomRun || 0) + 1;
+    const step = (now) => {
+      if (run !== this.zoomRun) return;
+      const k = Math.min(1, (now - start) / 250), e = k * (2 - k);
+      this.controls.target.lerpVectors(t0, p, e);
+      this.camera.position.lerpVectors(c0, c1, e);
+      this.controls.update();
+      this.draw();
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   resize() {
@@ -166,6 +258,7 @@ export class View3D {
         this.used.quaternion.set(...s.cube_used.q);
       }
     }
+    if (s.stm) this.handUnknown(s.stm.lost || s.stm.was_lost);
     if ('camera_pose' in s) this.updateFrustum(s.camera_pose);
     this.draw();
   }
@@ -185,7 +278,7 @@ export class View3D {
     this.frustum.geometry = new THREE.BufferGeometry().setFromPoints(pts);
     this.frustum.position.set(...cp.p);
     this.frustum.quaternion.set(...cp.q);
-    this.frustum.visible = true;
+    this.frustum.visible = !this.selected;
   }
 
   draw() {
