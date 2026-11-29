@@ -1,4 +1,5 @@
 // JAX dashboard: one WebSocket (state in, commands out), the desk view overlay, buttons.
+import { cellRect, offsetToPixel, pickCell, placeCm } from './reachmap.js';
 import { View3D } from './view3d.js';
 import { initCmd, initCtl, renderCtl, showCtl } from './ctl.js';
 
@@ -84,28 +85,55 @@ $('grasp').addEventListener('click', () => {
 
 // manual offsets the model accepts (reach_mask_v65): the map from /reach.json, the exact answer from /reachable
 const reach = { grid: null, ok: null, seq: 0 };
-function drawReach() {
+function drawReach(hover) {
   const cv = $('reach-map'), g = reach.grid;
   if (!cv || !g) return;
-  const c = cv.getContext('2d'), nx = g.gx.length, ny = g.gy.length, cw = cv.width / ny, ch = cv.height / nx;
-  c.clearRect(0, 0, cv.width, cv.height);
-  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {     // rows: dx (top = +dx), columns: dy
-    c.fillStyle = g.valid[i][j] ? 'rgba(52,199,89,0.45)' : 'rgba(255,255,255,0.05)';
-    c.fillRect(j * cw, (nx - 1 - i) * ch, cw - 0.5, ch - 0.5);
-  }
+  const c = cv.getContext('2d'), W = cv.width, H = cv.height;
   const dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
-  const u = ((dy - g.gy[0]) / (g.gy[ny - 1] - g.gy[0])) * (cv.width - cw) + cw / 2;
-  const v = (1 - (dx - g.gx[0]) / (g.gx[nx - 1] - g.gx[0])) * (cv.height - ch) + ch / 2;
+  c.clearRect(0, 0, W, H);
+  for (let i = 0; i < g.gx.length; i++) for (let j = 0; j < g.gy.length; j++) {
+    const r = cellRect(g, W, H, i, j);
+    c.fillStyle = g.valid[i][j] ? 'rgba(52,199,89,0.45)' : 'rgba(255,255,255,0.05)';
+    c.fillRect(r.x, r.y, r.w - 1, r.h - 1);
+    if (g.valid[i][j] && Math.abs(g.gx[i] - dx) < 1e-6 && Math.abs(g.gy[j] - dy) < 1e-6) {
+      c.fillStyle = '#0a84ff'; c.fillRect(r.x, r.y, r.w - 1, r.h - 1);
+    }
+  }
+  if (hover && hover.valid) {
+    const r = cellRect(g, W, H, hover.i, hover.j);
+    c.strokeStyle = '#fff'; c.lineWidth = 2; c.strokeRect(r.x + 1, r.y + 1, r.w - 3, r.h - 3);
+  }
+  const p = offsetToPixel(g, W, H, dx, dy);
   c.fillStyle = reach.ok === false ? '#ff453a' : '#fff';
-  c.beginPath(); c.arc(u, v, 3.5, 0, 2 * Math.PI); c.fill();
+  c.beginPath(); c.arc(p.x, p.y, 5, 0, 2 * Math.PI); c.fill();
 }
+// pick a cell on the map: the offsets become that cell's centre (a cell the model was not trained on is not taken)
+function cellAt(e) {
+  const cv = $('reach-map'), b = cv.getBoundingClientRect();
+  return reach.grid && pickCell(reach.grid, cv.width, cv.height, (e.clientX - b.left) * cv.width / b.width,
+                                (e.clientY - b.top) * cv.height / b.height);
+}
+$('reach-map').addEventListener('pointermove', (e) => drawReach(cellAt(e)));
+$('reach-map').addEventListener('pointerleave', () => drawReach());
+$('reach-map').addEventListener('click', (e) => {
+  const cell = cellAt(e);
+  if (!cell) return;
+  if (!cell.valid) {
+    $('reach-ok').textContent = `그 칸(dx ${cell.dx}, dy ${cell.dy})은 모델 학습 범위 밖 — 초록 칸을 고르세요 (지금 선택은 그대로)`;
+    $('reach-ok').className = 'bad';
+    return;
+  }
+  $('dx').value = cell.dx; $('dy').value = cell.dy;
+  checkReach();
+});
 async function checkReach() {
   const seq = ++reach.seq, dx = parseFloat($('dx').value) || 0, dy = parseFloat($('dy').value) || 0;
   try {
     const r = await (await fetch(`/reachable?dx=${dx}&dy=${dy}`)).json();
     if (seq !== reach.seq) return;
     reach.ok = r.ok;
-    $('reach-ok').textContent = r.ok ? `dx ${dx}, dy ${dy}: 범위 안 ✓` : `dx ${dx}, dy ${dy}: 범위 밖 — 잡기 거부됨 (dx −0.14…+0.04, dy −0.30…+0.30)`;
+    const at = placeCm(dx, dy);
+    $('reach-ok').textContent = r.ok ? `dx ${dx}, dy ${dy} ✓ 큐브: 어깨 축에서 앞으로 ${at.forward.toFixed(1)} cm, 목 중심에서 로봇 오른쪽으로 ${at.right.toFixed(1)} cm` : `dx ${dx}, dy ${dy}: 범위 밖 — 잡기 거부됨 (dx −0.14…+0.04, dy −0.30…+0.30)`;
     $('reach-ok').className = r.ok ? 'ok' : 'bad';
   } catch (e) { reach.ok = null; }
   drawReach();

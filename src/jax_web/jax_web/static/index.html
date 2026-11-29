@@ -44,7 +44,9 @@
       <label>dx<input id="dx" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>dy<input id="dy" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>yaw<input id="yaw" type="number" inputmode="decimal" step="1" min="-45" max="45" value="0"></label>
-      <div class="reach"><canvas id="reach-map" width="155" height="65"></canvas>
+      <div class="reach"><small>칸을 누르세요 · 위 = 로봇에서 먼 쪽</small>
+        <canvas id="reach-map" width="620" height="364"></canvas>
+        <small class="ends"><span>로봇 왼쪽</span><b>▲ 로봇 (앞을 봄)</b><span>로봇 오른쪽 (팔)</span></small>
         <span id="reach-ok">모델 학습 범위 (초록): dx −0.14…+0.04, dy −0.30…+0.30 m</span></div>
     </div>
     <button class="b go" id="grasp">잡기</button>
