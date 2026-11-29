@@ -114,6 +114,18 @@ const num = (v, d) => {                 // typographic minus; no "-0.0"
 };
 function dot(el, cls) { el.querySelector('i').className = cls; }
 
+// the real robot's next step, in words (header): stack -> can0/can_node -> Init -> marker
+function nextStep(s) {
+  const sk = s.host && s.host.stack, c0 = s.host && s.host.can0, can = s.can;
+  if (sk && sk.state === 'stopped') return ['스택 꺼짐 → 제어 탭: 스택 켜기', 'bad'];
+  if (c0 && (!c0.exists || !c0.up)) return ['can0 꺼짐 → 제어 탭: can0 올리기', 'bad'];
+  if ((sk && (sk.missing || []).includes('can_node')) || s.stale.can) return ['can_node 없음 → 제어 탭: 다시 켜기', 'bad'];
+  if (can.estop) return ['STOP 상태 → Init 으로 풀기', 'bad'];
+  if (!can.armed) return ['Init 필요 (CAN 노랑 = AK45 arm 전)', ''];
+  if (!s.camera) return ['카메라 영상 없음', 'bad'];
+  return ['준비됨', 'ok'];
+}
+
 function render(s) {
   st = s;
   const real = s.mode !== 'SIM';
@@ -131,6 +143,17 @@ function render(s) {
   if (g.running) lastStage = g.stage;
   dot($('d-grasp'), g.running ? 'warn' : !g.last ? '' : g.last.success ? 'ok'
     : g.last.stage === 'canceled' ? 'warn' : 'bad');
+  // what each dot means (hover) and the one next step, in words
+  mode.title = real ? '실물 로봇 모드 — 노랑은 "실제 로봇" 표시 (고장 아님)' : 'MuJoCo 시뮬';
+  const notArmed = Object.values(can.motors || {}).some((b) => b === 'NotArmed' || b === 'NeedsRearm');
+  $('d-can').title = s.stale.can || can.level === 'none' ? 'can_node 응답 없음'
+    : can.level === 'error' ? 'CAN 오류 (버스·모터)' : can.level === 'warn'
+      ? (notArmed ? 'AK45 가 아직 arm 안 됨 — Init 하면 초록' : 'CAN 경고 (제어 탭 AK45 표)') : 'CAN 정상';
+  $('d-armed').title = s.stale.can ? '' : can.estop ? 'STOP 상태 (풀기: Init)' : can.armed ? 'armed' : 'arm 안 됨 — Init 필요';
+  $('d-grasp').title = g.running ? `잡는 중: ${g.stage}` : g.last ? `마지막 잡기: ${g.last.message}` : '';
+  const [hint, hcls] = real ? nextStep(s) : ['', ''];
+  $('hint').textContent = hint;
+  $('hint').className = 'hint ' + hcls;
 
   const armed = !s.stale.can && can.armed && !can.estop;
   const mark = $('init-mark');
