@@ -3,7 +3,7 @@
 <package format="3">
   <name>jax_bringup</name>
   <version>0.1.0</version>
-  <description>Launch files: sim.launch.py (vcan0 + simulator) and robot.launch.py (can0 + RealSense D415)</description>
+  <description>Launch files: sim.launch.py (vcan0 + simulator), robot.launch.py (can0 + RealSense D415), camera.launch.py (the D415 alone)</description>
   <maintainer email="noreply@example.com">jax</maintainer>
   <license>Proprietary</license>
   <exec_depend>jax_can</exec_depend>
