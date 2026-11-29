@@ -467,3 +467,22 @@ docker compose -f docker/compose.yaml up web       # 다른 창, 같은 env: 3D 
 - 장착 인자는 **프레임만 옮긴다**. 실물의 내부 파라미터(fx, fy, cx, cy)는 드라이버 `camera_info`(장치에 저장된 보정값)이고 vision_node가 그것을 쓴다.
 - 런치 인자 `xacro_args:=...`는 한 번 보기용이다: 그때 sim_node·web_node는 env를 따른다. sim_node 파라미터(`camera_pitch_deg` 등)도 env 위에 덮어쓰며, env와 다르면 경고한다.
 - 확인: `ros2 run tf2_ros tf2_echo base_link camera_color_optical_frame`, 시뮬은 `/sim/status`의 `camera_xyz`·`camera_rot`(그리는 카메라, base_link 기준).
+
+### 11.1 웹 하나로 실물 돌리기 (이 PC 네이티브, Docker 없이)
+
+빌드(`colcon build`)가 끝난 뒤 터미널에서 한 번:
+
+```bash
+scripts/web.sh                     # web_node (http://localhost:8080). 이미 켜져 있으면 주소만 알려 줌
+scripts/web.sh --autostart on      # 로그인하면 자동으로 켜짐 (끄기: --autostart off; 로그 ~/.ros/jax_web/web.log)
+```
+
+나머지는 브라우저의 **제어** 탭에서:
+
+1. **can0 올리기**: 1 Mbit/s·txqueuelen 1000. 비밀번호 창(pkexec)이 뜬다. 손으로 올려 txqueuelen이 10이면 버튼이 "txqueuelen 1000 으로"가 된다.
+2. **스택 켜기**: `robot.launch.py`의 노드 10개(can_node, TF, 카메라, vision, ak45·finger·servo, init·robot service, joint_states)를 띄운다. 노드마다 초록/빨강으로 보인다. **can0이 꺼진 채로 켜면 can_node만 바로 죽는다**: can0을 올린 뒤 **다시 켜기**. 터미널에서 띄운 스택도 여기서 끄거나 다시 켤 수 있다(Ctrl-C처럼).
+3. **Init**: 팔을 늘어뜨린 자세로. 카메라 장착 위치(§11 `JAX_XACRO_ARGS`)를 아직 안 정해 `table not seen`이 나면 "책상 높이 확인 건너뛰기"를 켜고 다시. AK45가 "정상 (armed)"이 되면 수동 제어·잡기가 된다.
+
+- web_node를 꺼도 스택은 계속 돈다(끄면 can_node가 멈춰 팔이 떨어지므로). 다시 켠 web_node가 그 스택을 찾는다.
+- 자동 켜기는 셸 설정을 읽지 않는다: `ROS_DOMAIN_ID`·`JAX_XACRO_ARGS`는 `~/.config/jax/web.env`에 `export ...`로 둔다.
+- 스택을 터미널에서 직접 띄울 때는 venv(onnxruntime 등)가 `PYTHONPATH`에 있어야 한다: 없으면 robot_service가 `No module named 'onnxruntime'`으로 죽는다. 페이지에서 켜면 `scripts/web.sh`가 넣어 둔 환경을 쓴다.

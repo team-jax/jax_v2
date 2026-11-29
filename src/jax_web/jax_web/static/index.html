@@ -58,12 +58,15 @@
     <div class="row"><span class="dot" id="c-can"><i></i><span>can0</span></span><small id="c-can-d"></small></div>
     <button class="b" id="can-up">can0 올리기</button>
     <div class="row"><span class="dot" id="c-stack"><i></i><span>스택</span></span><small id="c-stack-d"></small></div>
-    <div class="two"><button class="b go" id="stack-start">스택 켜기</button><button class="b x" id="stack-stop">스택 끄기</button></div>
+    <div class="nodes" id="nodes"></div>
+    <div class="three"><button class="b go" id="stack-start">스택 켜기</button><button class="b x" id="stack-restart">다시 켜기</button><button class="b x" id="stack-stop">스택 끄기</button></div>
+    <label class="opt"><input type="checkbox" id="stack-camera" checked> 카메라 포함 (RealSense; 끄면 Init 의 책상 높이 확인이 실패)</label>
     <pre id="stack-log"></pre>
   </div>
   <div class="card">
     <h3>준비</h3>
     <button class="b" id="init2">Init <em id="init2-mark"></em></button>
+    <label class="opt"><input type="checkbox" id="skip-table"> 책상 높이 확인 건너뛰기 — 카메라 장착 위치(JAX_XACRO_ARGS)를 아직 안 정해 "table not seen" 이 날 때. 관제 탭 Init 에도 적용</label>
     <p class="note">팔을 늘어뜨린 자세(모든 관절 0°)로 두고 누릅니다. AK45 프리셋을 재고 arm 한 뒤 서보가 시작 자세로 <b>한 번에 점프</b>합니다. Init 전에는 모터 명령이 can_node 에서 막힙니다.</p>
     <p class="note">STOP = <code>/can/estop</code>: 새 명령을 막고 마지막 자세를 유지합니다(풀기: Init). 스택을 끄면 AK45 힘이 풀려 <b>팔이 떨어집니다</b>.</p>
     <h3>AK45</h3>

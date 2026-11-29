@@ -8,7 +8,16 @@ const PAD_NAMES = ['가운데 첫', '옆 첫', '엄지 첫', '(미연결)', '(�
 const GRIP_RAW = 0x48;                    // ~0.3 N (HANDOFF A6)
 const GROUPS = { ak45: 'AK45 (팔)', finger: '손가락 서보 0–5', servo: '손목·회전 서보 6–9' };
 
-let rows = [], send = null, getState = null, lastLog = '', view = null;
+let rows = [], send = null, getState = null, lastLog = '', view = null, cameraTouched = false;
+const NODE_NAMES = {
+  can_node: 'can_node', robot_state_publisher: 'TF(rsp)', realsense2_camera_node: '카메라', vision_node: 'vision',
+  ak45_node: 'ak45', finger_node: 'finger', servo_node: 'servo', init_service: 'init', robot_service: 'robot',
+  joint_state_merger: 'joint_states',
+};
+
+// Init for both pages: the table height check can be skipped (camera mount not set yet: "table not seen")
+const skipTable = () => !!($('skip-table') && $('skip-table').checked);
+export const initCmd = () => ({ cmd: 'init', skip_table: skipTable() });
 
 // the control page's 3D view: made the first time the page is shown (a second WebGL view costs only when used)
 export function showCtl() {
@@ -40,16 +49,29 @@ function updateGhost(s) {
 export async function initCtl(sendFn, stateFn) {
   send = sendFn; getState = stateFn;
   $('can-up').addEventListener('click', () => send({ cmd: 'can_up' }));
-  $('stack-start').addEventListener('click', () => send({ cmd: 'stack_start' }));
-  $('stack-stop').addEventListener('click', () => {
+  const camera = () => $('stack-camera').checked;
+  $('stack-camera').addEventListener('change', () => { cameraTouched = true; });
+  $('stack-start').addEventListener('click', () => send({ cmd: 'stack_start', camera: camera() }));
+  // stop / restart: the page's stack or one started in a terminal (stopped as Ctrl-C there would)
+  const stopWarning = () => {
     const s = getState();
     const armed = s && s.can && s.can.armed && !s.stale.can;
-    if (confirm((armed ? '팔이 arm 된 상태입니다. ' : '') + '스택을 끄면 can_node 가 멈춰 AK45 힘이 풀립니다 — 팔이 떨어집니다.\n팔을 받쳤나요?'))
-      send({ cmd: 'stack_stop' });
+    const ext = s && s.host && s.host.stack && s.host.stack.state === 'external';
+    return (ext ? '터미널 등 밖에서 켠 스택입니다 (Ctrl-C 처럼 끕니다). ' : '') + (armed ? '팔이 arm 된 상태입니다. ' : '')
+      + '스택을 끄면 can_node 가 멈춰 AK45 힘이 풀립니다 — 팔이 떨어집니다.\n팔을 받쳤나요?';
+  };
+  $('stack-stop').addEventListener('click', () => { if (confirm(stopWarning())) send({ cmd: 'stack_stop' }); });
+  $('stack-restart').addEventListener('click', () => {
+    if (confirm(stopWarning() + '\n\n끈 뒤 바로 다시 켭니다 (그 뒤 Init 다시).')) send({ cmd: 'stack_restart', camera: camera() });
   });
   $('init2').addEventListener('click', () => {
-    if (confirm('Init: 팔이 늘어뜨린 자세(모든 관절 0°)인가요?\n서보가 시작 자세로 한 번에 점프합니다 — 손을 치우고, 한 사람은 STOP 준비.'))
-      send({ cmd: 'init' });
+    if (confirm('Init: 팔이 늘어뜨린 자세(모든 관절 0°)인가요?\n서보가 시작 자세로 한 번에 점프합니다 — 손을 치우고, 한 사람은 STOP 준비.'
+      + (skipTable() ? '\n\n(책상 높이 확인 건너뜀)' : '')))
+      send(initCmd());
+  });
+  try { $('skip-table').checked = sessionStorage.getItem('jax-skip-table') === '1'; } catch (e) { /* no storage */ }
+  $('skip-table').addEventListener('change', () => {
+    try { sessionStorage.setItem('jax-skip-table', $('skip-table').checked ? '1' : '0'); } catch (e) { /* no storage */ }
   });
   $('sync').addEventListener('click', () => {
     const cur = current(getState());
@@ -114,10 +136,19 @@ export function renderCtl(s, busy) {
   dot($('c-stack'), missing.length ? 'bad' : state === 'running' ? 'ok' : state === 'external' ? 'warn' : '');
   $('c-stack-d').textContent = (state === 'running' ? `켜짐 (pid ${sk.pid})` : state === 'external' ? `밖에서 켜짐 (pid ${sk.pids.join(', ')})`
     : state === 'stopped' ? '꺼짐' : '이 web_node 는 스택을 다루지 않음')
-    + (missing.length ? ` · ${missing.join(', ')} 없음 — can0 UP 확인 후 스택을 껐다 다시 켜기`
-      + (state === 'external' ? ' (켠 터미널에서 Ctrl-C)' : '') : '');
-  $('stack-start').disabled = state !== 'stopped' || busy.has('stack_start') || s.grasp.running;
-  $('stack-stop').disabled = state !== 'running' || busy.has('stack_stop') || s.grasp.running;
+    + (missing.length ? ` · ${missing.join(', ')} 없음 — can0 UP 확인 후 '다시 켜기'` : '');
+  const up = state === 'running' || state === 'external', stackBusy = ['stack_start', 'stack_stop', 'stack_restart'].some((c) => busy.has(c));
+  $('stack-start').disabled = state !== 'stopped' || stackBusy || s.grasp.running;
+  $('stack-stop').disabled = !up || stackBusy || s.grasp.running;
+  $('stack-restart').disabled = !up || stackBusy || s.grasp.running;
+  $('stack-camera').disabled = !sk;
+  if (sk && !cameraTouched && sk.camera_default !== undefined) $('stack-camera').checked = sk.camera_default;
+  // each launch node: green running, red not running (the camera only when it was asked for)
+  const nodes = (sk && sk.nodes) || {};
+  $('nodes').innerHTML = Object.entries(nodes).map(([n, on]) => {
+    const off = !on && n === 'realsense2_camera_node' && sk.camera === false;      // camera:=false: off on purpose
+    return `<span class="${on ? 'ok' : off ? '' : 'bad'}" title="${esc(n)}">${esc(NODE_NAMES[n] || n)}${off ? ' (꺼둠)' : ''}</span>`;
+  }).join('');
   const log = sk && sk.log ? sk.log.join('\n') : '';
   if (log !== lastLog) { const pre = $('stack-log'); pre.textContent = log; pre.scrollTop = pre.scrollHeight; lastLog = log; }
 

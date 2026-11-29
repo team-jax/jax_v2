@@ -101,7 +101,7 @@ def test_stack_reports_missing_executables(tmp_path):
     assert s.status()["missing"] == ["can_node"]
     s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [],
                      present=lambda: set())
-    assert s.status() == {"state": "stopped", "pid": None, "pids": [], "log": [], "missing": []}   # stopped: none
+    assert s.status() == {"state": "stopped", "pid": None, "pids": [], "log": [], "missing": [], "nodes": {}}
     full = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [1],
                         present=lambda: {"can_node", "init_service", "robot_service"})
     assert full.status()["missing"] == []
@@ -120,3 +120,135 @@ def test_stack_env_uses_the_udp_profile(tmp_path):
     assert stack_env({"JAX_UDP_PROFILES_FILE": "/u.xml"})["FASTRTPS_DEFAULT_PROFILES_FILE"] == "/u.xml"
     env = stack_env({"FASTRTPS_DEFAULT_PROFILES_FILE": str(tmp_path / "other.xml")})
     assert env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(tmp_path / "other.xml")   # unknown: left as it is
+
+
+# ------------------------------------------------------------------ the whole stack from the page (2026-11-29)
+from jax_web.stack import STACK_NODES, launch_procs   # noqa: E402
+
+FAKE_LAUNCH = [sys.executable, "-c", "import time\ntime.sleep(60)", "ros2", "launch", "jax_bringup", "robot.launch.py"]
+
+
+def _gone(pid, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except OSError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_status_lists_every_launch_node(tmp_path):
+    s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [1],
+                     present=lambda: {"can_node", "vision_node"})
+    nodes = s.status()["nodes"]
+    assert list(nodes) == list(STACK_NODES) and "realsense2_camera_node" in nodes
+    assert nodes["can_node"] is True and nodes["vision_node"] is True and nodes["init_service"] is False
+    assert StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [],
+                        present=lambda: set()).status()["nodes"] == {}             # stopped: nothing to list
+
+
+def test_stop_an_external_stack_like_ctrl_c(tmp_path):
+    # a stack launched in a terminal: the page stops it as Ctrl-C would (SIGINT to the launch's process group)
+    p = subprocess.Popen(FAKE_LAUNCH, start_new_session=True)
+    try:
+        for _ in range(100):                                       # /proc cmdline is there once python started
+            if p.pid in [pid for pid, _ in launch_procs()]:
+                break
+            time.sleep(0.02)
+        assert (p.pid, p.pid) in launch_procs()                    # the real /proc scan finds it
+        s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [p.pid],
+                         present=lambda: set(), launches=lambda: [(p.pid, p.pid)])
+        ok, msg = s.stop()
+        assert ok and "SIGINT" in msg and "outside" in msg, msg
+        assert p.wait(5) is not None
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_stop_external_without_a_launch_process(tmp_path):
+    s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [4242],
+                     present=lambda: set(), launches=lambda: [])
+    ok, msg = s.stop()
+    assert not ok and "4242" in msg
+
+
+def test_stop_never_signals_web_nodes_own_group(tmp_path):
+    # a launch in web_node's own process group (both started by one launch file): only that pid, not the group
+    # (killpg here would stop pytest itself)
+    p = subprocess.Popen(FAKE_LAUNCH)                              # same process group as this test
+    try:
+        s = StackProcess(["true"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [p.pid],
+                         present=lambda: set(), launches=lambda: [(p.pid, os.getpgrp())])
+        ok, msg = s.stop()
+        assert ok and p.wait(5) is not None
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_restart_and_start_with_another_command(tmp_path):
+    cmd = [sys.executable, "-c", "import time,sys\nprint(sys.argv[1:], flush=True)\ntime.sleep(60)"]
+    s = StackProcess(cmd + ["a"], str(tmp_path / "stack.log"), str(tmp_path / "stack.pid"), external=lambda: [],
+                     present=lambda: set(), launches=lambda: [])
+    ok, _ = s.start(cmd=cmd + ["camera:=false"])
+    assert ok
+    first = s.status()["pid"]
+    ok, msg = s.restart(cmd=cmd + ["camera:=true"])
+    assert ok and s.status()["state"] == "running" and s.status()["pid"] != first, msg
+    assert _gone(first)
+    for _ in range(50):
+        if "camera:=true" in "\n".join(s.tail()):
+            break
+        time.sleep(0.05)
+    log = "\n".join(s.tail())
+    assert "camera:=false" in log and "camera:=true" in log
+    assert s.stop()[0]
+
+
+def test_status_says_whether_the_launch_has_the_camera(tmp_path):
+    # camera:=false: the camera node is off on purpose, not missing
+    cmd = [sys.executable, "-c", "import time\ntime.sleep(60)", "ros2", "launch", "jax_bringup", "robot.launch.py"]
+    s = StackProcess(cmd + ["camera:=false"], str(tmp_path / "l"), str(tmp_path / "p"), external=lambda: [],
+                     present=lambda: set(), launches=lambda: [])
+    assert s.start()[0]
+    try:
+        assert s.status()["camera"] is False
+    finally:
+        s.stop()
+    p = subprocess.Popen(cmd + ["camera:=true"], start_new_session=True)       # a stack from a terminal
+    try:
+        time.sleep(0.3)
+        ext = StackProcess(["true"], str(tmp_path / "l2"), str(tmp_path / "p2"), external=lambda: [p.pid],
+                           present=lambda: set(), launches=lambda: [(p.pid, p.pid)])
+        assert ext.status()["camera"] is True
+        p.kill()
+        p.wait(5)
+        assert ext.status()["camera"] is True                     # launch gone: the launch default (true)
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_stop_signals_the_launch_once_not_its_nodes(tmp_path):
+    # ros2 launch forwards SIGINT to each node itself; SIGINT to the whole group as well gave every node two, and the
+    # second one during shutdown aborted robot_service (exit -6, seen 2026-11-29). Only SIGKILL goes to the group.
+    child = tmp_path / "child_sigints"
+    fake = ("import os, signal, subprocess, sys, time\n"
+            "kid = subprocess.Popen([sys.executable, '-c', 'import signal, time, sys\\n"
+            "n = [0]\\n"
+            "def h(*a):\\n    n[0] += 1\\n    open(sys.argv[1], \"w\").write(str(n[0]))\\n"
+            "signal.signal(signal.SIGINT, h)\\nwhile True: time.sleep(0.05)', sys.argv[1]])\n"
+            "def stop(*a):\n    kid.send_signal(signal.SIGINT); time.sleep(0.5); kid.kill(); kid.wait(); sys.exit(0)\n"
+            "signal.signal(signal.SIGINT, stop)\n"
+            "while True: time.sleep(0.05)\n")
+    s = StackProcess([sys.executable, "-c", fake, str(child)], str(tmp_path / "l"), str(tmp_path / "p"),
+                     external=lambda: [], present=lambda: set(), launches=lambda: [])
+    assert s.start()[0]
+    time.sleep(0.5)                                               # the "node" has its handler
+    ok, msg = s.stop()
+    assert ok and "SIGINT" in msg, msg
+    assert child.read_text() == "1"                               # one SIGINT, from the "launch"

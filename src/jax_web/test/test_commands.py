@@ -198,3 +198,26 @@ def test_manual_and_stack_stop_refused_while_grasping(gt):
         d = gt.check(cmd, "REAL", "a", T0)
         assert not d.ok and "grasp" in d.reason, cmd
     assert gt.check({"cmd": "stop"}, "REAL", "a", T0).ok       # stop always
+
+
+# ------------------------------------------------------------------ stack from the page (2026-11-29)
+def test_stack_restart_and_camera_choice(gt):
+    d = gt.check({"cmd": "stack_restart"}, "REAL", "a", T0)
+    assert d.ok and d.action == "stack_restart" and d.args == {"camera": None}     # None: web_node's default
+    for name in ("stack_start", "stack_restart"):
+        assert gt.check({"cmd": name, "camera": False}, "REAL", "a", T0).args == {"camera": False}
+        for bad in ("false", 0, 1, None):                          # a real bool only
+            d = gt.check({"cmd": name, "camera": bad}, "REAL", "a", T0)
+            assert not d.ok and "camera" in d.reason, (name, bad)
+    assert gt.check({"cmd": "grasp", "source": "manual"}, "REAL", "a", T0).ok
+    d = gt.check({"cmd": "stack_restart"}, "REAL", "a", T0)
+    assert not d.ok and "grasp" in d.reason
+
+
+def test_init_may_skip_the_table_check(gt):
+    # 2026-11-29: "table not seen" while the camera mount is not set yet (JAX_XACRO_ARGS): Init without the table check
+    assert gt.check({"cmd": "init"}, "REAL", "a", T0).args == {"skip_table": False}            # default: check
+    assert gt.check({"cmd": "init", "skip_table": True}, "REAL", "a", T0).args == {"skip_table": True}
+    for bad in ("true", 1, None):
+        d = gt.check({"cmd": "init", "skip_table": bad}, "REAL", "a", T0)
+        assert not d.ok and "skip_table" in d.reason, bad

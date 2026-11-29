@@ -1,6 +1,6 @@
 // JAX dashboard: one WebSocket (state in, commands out), the desk view overlay, buttons.
 import { View3D } from './view3d.js';
-import { initCtl, renderCtl, showCtl } from './ctl.js';
+import { initCmd, initCtl, renderCtl, showCtl } from './ctl.js';
 
 const $ = (id) => document.getElementById(id);
 const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
@@ -67,7 +67,7 @@ function send(cmd) {
 // ------------------------------------------------------------------ buttons
 $('stop').addEventListener('click', () => send({ cmd: 'stop' }));
 $('reset').addEventListener('click', () => send({ cmd: 'reset' }));
-$('init').addEventListener('click', () => send({ cmd: 'init' }));
+$('init').addEventListener('click', () => send(initCmd()));      // skip_table: the control page's checkbox
 $('cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
 $('grasp').addEventListener('click', () => {
   const cmd = { cmd: 'grasp', source };

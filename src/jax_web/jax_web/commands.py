@@ -1,9 +1,9 @@
 """What the browser may ask web_node to do (spec §4 "브라우저 → 서버", plan 8 Global Constraints). No ROS.
 
-stop, reset, init, grasp and cancel (the main page) plus the control page's can_up, stack_start, stack_stop and
-joint (2026-11-29: one joint by hand, robot degrees; refused outside the joint table's effective limit, never clamped;
-the device nodes and can_node check again). reset and grasp source=sim_truth need SIM mode. One grasp at a
-time: a grasp is reserved the moment check() lets it through (a double click sends the second one before the first
+stop, reset, init, grasp and cancel (the main page) plus the control page's can_up, stack_start, stack_stop,
+stack_restart (start / restart take an optional bool "camera") and joint (2026-11-29: one joint by hand, robot
+degrees; refused outside the joint table's effective limit, never clamped; the device nodes and can_node check
+again). reset and grasp source=sim_truth need SIM mode. One grasp at a time: a grasp is reserved the moment check() lets it through (a double click sends the second one before the first
 goal is accepted) and stays until grasp_ended(). When the client that sent the running grasp has no connection for
 DISCONNECT_CANCEL_S, due_cancel() says so once and web_node cancels the goal (the arm holds where it is).
 Client ids are chosen by the browser and kept across reconnects (sessionStorage).
@@ -11,8 +11,9 @@ Client ids are chosen by the browser and kept across reconnects (sessionStorage)
 import math
 from dataclasses import dataclass, field
 
-ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "joint")
-CONTROL = ("can_up", "stack_start", "stack_stop")
+ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint")
+CONTROL = ("can_up", "stack_start", "stack_stop", "stack_restart")
+STARTS = ("stack_start", "stack_restart")      # optional "camera": true/false (absent: web_node's stack_camera)
 FINGER_SERVO_IDS = range(0, 6)       # finger_node: servo 0-5; servo_node: 6-9 (jax_devices.device_node)
 SOURCES = ("vision", "sim_truth", "manual")
 MANUAL_XY_MAX_M = 0.3
@@ -61,8 +62,16 @@ class CommandGate:
             if mode != "SIM":
                 return Decision(False, "reset", {}, "reset: SIM only")
             return Decision(True, "reset")
-        if name == "init":
-            return Decision(True, "init")
+        if name == "init":                   # optional "skip_table": Init without the camera's table height check
+            skip = cmd.get("skip_table", False)
+            if not isinstance(skip, bool):
+                return Decision(False, "init", {}, f"skip_table: true or false, not {skip!r}")
+            return Decision(True, "init", {"skip_table": skip})
+        if name in STARTS:
+            camera = cmd.get("camera")
+            if "camera" in cmd and not isinstance(camera, bool):
+                return Decision(False, name, {}, f"camera: true or false, not {camera!r}")
+            return Decision(True, name, {"camera": camera})
         if name in CONTROL:
             return Decision(True, name)
         if name == "joint":

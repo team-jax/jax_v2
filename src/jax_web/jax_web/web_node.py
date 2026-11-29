@@ -52,7 +52,7 @@ from jax_interfaces.msg import Ak45Feedback, CommandResult, CubeState, Pressure,
 from jax_interfaces.srv import Init, SimReset
 from jax_robot.grasp_logic import base_to_doc, doc_to_base
 from jax_web import stack as stack_mod
-from jax_web.commands import CommandGate
+from jax_web.commands import CONTROL, CommandGate
 from jax_web.state import STALE_S, StateModel
 from jax_web.urdf import build_urdf, mesh_path, parse_xacro_args
 
@@ -154,11 +154,11 @@ class WebNode(Node):
         xacro_text = str(self.declare_parameter("xacro_args", os.environ.get(XACRO_ENV, "")).value)
         table = JointTable.load(default_table_path())
         self.manage_stack = bool(self.declare_parameter("manage_stack", True).value)
-        camera = bool(self.declare_parameter("stack_camera", True).value)
+        self.stack_camera = bool(self.declare_parameter("stack_camera", True).value)   # the page may choose per start
         state_dir = os.path.join(os.environ.get("ROS_HOME", os.path.expanduser("~/.ros")), "jax_web")
         os.makedirs(state_dir, exist_ok=True)
         self.stack = stack_mod.StackProcess(
-            ["ros2", "launch", "jax_bringup", "robot.launch.py", f"camera:={'true' if camera else 'false'}"],
+            self._stack_cmd(self.stack_camera),
             os.path.join(state_dir, "stack.log"), os.path.join(state_dir, "stack.pid"),
             env=stack_mod.stack_env(os.environ))      # UDP for the stack, SHM only for the camera path
         self.lock = threading.Lock()          # StateModel and the latest frame: ROS thread writes, loop reads
@@ -376,14 +376,27 @@ class WebNode(Node):
         pub.publish(m)
         return True, f"{args['joint']} -> {math.degrees(args['rad']):.1f} deg sent (see command results)"
 
-    async def _control(self, action):
-        """can_up / stack_start / stack_stop in a worker thread (they wait for subprocesses)."""
+    @staticmethod
+    def _stack_cmd(camera):
+        return ["ros2", "launch", "jax_bringup", "robot.launch.py", f"camera:={'true' if camera else 'false'}"]
+
+    async def _control(self, action, args):
+        """can_up / stack_start / stack_stop / stack_restart in a worker thread (they wait for subprocesses).
+        stack_stop and stack_restart also stop a stack started outside the page (a terminal), as Ctrl-C would."""
+        cam = args.get("camera")
+        cmd = self._stack_cmd(self.stack_camera if cam is None else cam)
         if action == "can_up":
             run = stack_mod.can_up
         elif not self.manage_stack:
             return False, "this web_node does not manage the stack (parameter manage_stack false)"
+        elif action == "stack_start":
+            def run():
+                return self.stack.start(cmd=cmd)
+        elif action == "stack_restart":
+            def run():
+                return self.stack.restart(cmd=cmd)
         else:
-            run = self.stack.start if action == "stack_start" else self.stack.stop
+            run = self.stack.stop
         try:
             return await asyncio.wait_for(self.loop.run_in_executor(None, run), CAN_UP_S)
         except asyncio.TimeoutError:
@@ -393,10 +406,10 @@ class WebNode(Node):
         name = cmd.get("cmd") if isinstance(cmd, dict) else None
         if name == "stop":                   # never waits behind another command
             ok, msg = await self._call(self.estop, Trigger.Request(), REPLY_S["stop"])
-        elif name in ("can_up", "stack_start", "stack_stop"):    # checked under the lock, run outside it
+        elif name in CONTROL:                # checked under the lock, run outside it
             async with self.cmd_lock:
                 d = self.gate.check(cmd, self.mode(), client_id, time.monotonic())
-            ok, msg = (await self._control(d.action)) if d.ok else (False, d.reason)
+            ok, msg = (await self._control(d.action, d.args)) if d.ok else (False, d.reason)
         else:
             async with self.cmd_lock:
                 d = self.gate.check(cmd, self.mode(), client_id, time.monotonic())
@@ -406,7 +419,8 @@ class WebNode(Node):
                     ok, msg = await self._call(self.reset, SimReset.Request(random_cube=True, seed=-1),
                                                REPLY_S["reset"])
                 elif d.action == "init":
-                    ok, msg = await self._call(self.init, Init.Request(skip_table_check=False), REPLY_S["init"])
+                    ok, msg = await self._call(self.init, Init.Request(skip_table_check=d.args["skip_table"]),
+                                               REPLY_S["init"])
                 elif d.action == "joint":
                     ok, msg = self._send_joint(d.args)
                 elif d.action == "grasp":
@@ -438,7 +452,8 @@ class WebNode(Node):
             await asyncio.sleep(1.0 / CANCEL_CHECK_HZ)
 
     def _poll_host(self):
-        return stack_mod.can_info(), self.stack.status() if self.manage_stack else None
+        st = dict(self.stack.status(), camera_default=self.stack_camera) if self.manage_stack else None
+        return stack_mod.can_info(), st
 
     async def _host_loop(self):
         while not self.stopping:

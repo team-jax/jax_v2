@@ -4,10 +4,11 @@ can_info(run)   `ip -details link show can0` -> {exists, up, state, bitrate, sam
 can_up(run)     bring can0 up at 1 Mbit/s (txqueuelen 1000): `sudo -n` first, then `pkexec` (a password dialog on the
                 robot PC's screen); else (False, the command to type). An up can0 with a short txqueuelen only gets
                 txqueuelen 1000; nothing is done when can0 is up with it.
-StackProcess    `ros2 launch jax_bringup robot.launch.py ...` as its own process group, output to a log file. stop() sends
-                SIGINT to the group (as Ctrl-C), then SIGTERM, then SIGKILL. A pid file lets a restarted web_node find
-                the stack it started (the stack keeps running when web_node stops: stopping can_node lets the arm fall).
-                A stack started elsewhere (a terminal, docker compose) shows as "external" and is not started twice.
+StackProcess    `ros2 launch jax_bringup robot.launch.py ...` as its own process group, output to a log file. stop()
+                sends SIGINT to the launch (it stops its nodes), then SIGTERM, then SIGKILL to the group. A pid file
+                lets a restarted web_node find the stack it started (the stack keeps running when web_node stops: stopping can_node lets the arm fall).
+                A stack started elsewhere (a terminal, docker compose) shows as "external" and is not started twice;
+                stop() / restart() stop it too, as Ctrl-C in its terminal would. status() lists each launch node.
 `run` is subprocess.run (tests pass a fake).
 """
 import json
@@ -22,6 +23,10 @@ TXQUEUELEN = 1000
 CAN_UP_SH = f"ip link set {CAN_IF} type can bitrate 1000000 && ip link set {CAN_IF} txqueuelen {TXQUEUELEN} up"
 QLEN_SH = f"ip link set {CAN_IF} txqueuelen {TXQUEUELEN}"
 STACK_EXES = ("can_node", "init_service", "robot_service")      # a running stack has these
+STACK_NODES = ("can_node", "robot_state_publisher", "realsense2_camera_node", "vision_node", "ak45_node",
+               "finger_node", "servo_node", "init_service", "robot_service", "joint_state_merger")  # robot.launch.py
+LAUNCH_FILE = "robot.launch.py"
+RESTART_SETTLE_S = 5.0          # restart: the old nodes' exit after their launch stopped
 STOP_STEPS = ((signal.SIGINT, 10.0, "SIGINT"), (signal.SIGTERM, 5.0, "SIGTERM"), (signal.SIGKILL, 2.0, "SIGKILL"))
 LOG_LINES = 30
 
@@ -92,37 +97,77 @@ def _stat(pid):
         return None
 
 
-def stack_procs():
-    """[(pid, pgid, exe name)] of the running stack executables (STACK_EXES)."""
-    out = []
+def _procs():
+    """(pid, pgid, argv) of every process whose command line can be read."""
     for d in os.listdir("/proc"):
         if not d.isdigit():
             continue
         try:
-            argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
-            names = {os.path.basename(a.decode("utf-8", "replace")) for a in argv[:2] if a} & set(STACK_EXES)
-            if names:
-                out.append((int(d), os.getpgid(int(d)), names.pop()))
+            raw = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+            yield int(d), os.getpgid(int(d)), [a.decode("utf-8", "replace") for a in raw if a]
         except (OSError, ProcessLookupError):
             continue
-    return sorted(out)
+
+
+def _exe(argv, names):
+    """the name in names that argv runs (a binary, or a python3 script as argv[1]), else None."""
+    hit = {os.path.basename(a) for a in argv[:2]} & set(names)
+    return hit.pop() if hit else None
+
+
+def stack_procs(names=STACK_EXES):
+    """[(pid, pgid, exe name)] of the running processes named in names."""
+    return sorted((pid, pgid, n) for pid, pgid, argv in _procs() if (n := _exe(argv, names)))
 
 
 def stack_pids_outside(own_pgid=None):
-    """pids of stack executables not in the process group own_pgid."""
+    """pids of stack executables (STACK_EXES) not in the process group own_pgid."""
     return [pid for pid, pgid, _ in stack_procs() if own_pgid is None or pgid != own_pgid]
 
 
 def stack_exes_present():
-    """names of the stack executables running anywhere (a launch keeps going when one of its nodes dies)."""
-    return {name for _, _, name in stack_procs()}
+    """names of the launch's nodes (STACK_NODES) running anywhere (a launch keeps going when one of them dies)."""
+    return {name for _, _, name in stack_procs(STACK_NODES)}
+
+
+def launch_procs(own_pgid=None):
+    """[(pid, pgid)] of `ros2 launch ... robot.launch.py` processes not in the process group own_pgid."""
+    return sorted((pid, pgid) for pid, pgid, argv in _procs()
+                  if "launch" in argv and LAUNCH_FILE in argv and (own_pgid is None or pgid != own_pgid))
+
+
+def _camera_in(pid):
+    """False when the launch process pid runs with camera:=false; True otherwise (the launch default, or gone)."""
+    try:
+        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+    except OSError:
+        return True
+    return b"camera:=false" not in argv
+
+
+def _running(pid):
+    st = _stat(pid)
+    return bool(st) and st[0] != "Z"
+
+
+def _until_gone(send, alive):
+    """send(sig) for SIGINT, SIGTERM, SIGKILL in turn until alive() is false: the step's name, or None."""
+    for sig, wait, name in STOP_STEPS:
+        send(sig)
+        end = time.monotonic() + wait
+        while time.monotonic() < end and alive():
+            time.sleep(0.05)
+        if not alive():
+            return name
+    return None
 
 
 class StackProcess:
-    def __init__(self, cmd, log_path, pid_path, external=None, env=None, present=None):
+    def __init__(self, cmd, log_path, pid_path, external=None, env=None, present=None, launches=None):
         self.cmd, self.log_path, self.pid_path, self.env = list(cmd), log_path, pid_path, env
         self.external = external if external is not None else (lambda: stack_pids_outside(self._pgid()))
         self.present = present if present is not None else stack_exes_present
+        self.launches = launches if launches is not None else (lambda: launch_procs(self._pgid()))
         self.popen, self.pid, self.stime = None, None, None
         try:                                   # adopt the stack a previous web_node started
             d = json.load(open(pid_path))
@@ -135,6 +180,11 @@ class StackProcess:
     def _pgid(self):
         return self.pid if self.alive() else None
 
+    def _log(self, line):
+        os.makedirs(os.path.dirname(os.path.abspath(self.log_path)), exist_ok=True)
+        with open(self.log_path, "ab") as log:
+            log.write(f"===== {time.strftime('%H:%M:%S')} {line}\n".encode())
+
     def alive(self):
         if self.pid is None:
             return False
@@ -143,7 +193,9 @@ class StackProcess:
         st = _stat(self.pid)
         return bool(st) and st[0] != "Z" and st[1] == self.stime
 
-    def start(self):
+    def start(self, cmd=None):
+        """cmd: this start's command line (e.g. another camera:=), else the one given at construction."""
+        cmd = list(cmd) if cmd is not None else self.cmd
         if self.alive():
             return False, f"stack already running (pid {self.pid})"
         ext = self.external()
@@ -151,9 +203,9 @@ class StackProcess:
             return False, f"a stack is already running outside this page (pid {', '.join(map(str, ext))})"
         os.makedirs(os.path.dirname(os.path.abspath(self.log_path)), exist_ok=True)
         with open(self.log_path, "ab", buffering=0) as log:
-            log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} start: {' '.join(self.cmd)}\n".encode())
+            log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} start: {' '.join(cmd)}\n".encode())
             try:
-                self.popen = subprocess.Popen(self.cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                self.popen = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                               start_new_session=True, env=self.env)
             except OSError as e:
                 return False, f"cannot start: {e}"
@@ -165,20 +217,43 @@ class StackProcess:
         return True, f"stack started (pid {self.pid})"
 
     def stop(self):
-        if not self.alive():
+        """This page's stack, else a stack started outside it (a terminal): SIGINT, then SIGTERM, to the launch
+        process (it passes each on to its nodes once; to the whole group too, every node got two and the second one
+        during shutdown aborted robot_service), SIGKILL to the launch's process group as the last step. Never
+        web_node's own group (one launch file starting both): then the launch pid alone."""
+        if self.alive():
+            return self._stop_own()
+        ext = self.external()
+        if not ext:
             return True, "stack not running"
-        pid, how = self.pid, "?"
-        for sig, wait, name in STOP_STEPS:
+        launches = self.launches()
+        if not launches:
+            return False, (f"a stack runs outside this page (pid {', '.join(map(str, ext))}) without a "
+                           f"`ros2 launch ... {LAUNCH_FILE}` process: stop it where it was started")
+        me = os.getpgrp()
+
+        def send(sig):
+            for pid, pgid in launches:
+                try:
+                    os.killpg(pgid, sig) if sig == signal.SIGKILL and pgid != me else os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        how = _until_gone(send, lambda: any(_running(pid) for pid, _ in launches))
+        pids = ", ".join(str(pid) for pid, _ in launches)
+        self._log(f"stopped the stack started outside this page (launch pid {pids}, {how or 'still running'})")
+        if how is None:
+            return False, f"stack outside this page (launch pid {pids}) did not stop"
+        return True, f"stack outside this page stopped ({how}, launch pid {pids})"
+
+    def _stop_own(self):
+        pid = self.pid
+
+        def send(sig):
             try:
-                os.killpg(pid, sig)
+                os.killpg(pid, sig) if sig == signal.SIGKILL else os.kill(pid, sig)
             except (ProcessLookupError, PermissionError):
                 pass
-            end = time.monotonic() + wait
-            while time.monotonic() < end and self.alive():
-                time.sleep(0.05)
-            if not self.alive():
-                how = name
-                break
+        how = _until_gone(send, self.alive) or "?"
         if self.popen is not None:
             try:
                 self.popen.wait(1.0)
@@ -188,9 +263,19 @@ class StackProcess:
             os.remove(self.pid_path)
         except OSError:
             pass
-        with open(self.log_path, "ab") as log:
-            log.write(f"===== {time.strftime('%H:%M:%S')} stopped ({how})\n".encode())
+        self._log(f"stopped ({how})")
         return not self.alive(), f"stack stopped ({how})"
+
+    def restart(self, cmd=None, settle_s=RESTART_SETTLE_S):
+        """stop (this page's stack or one started outside), wait for its nodes to exit, start (cmd as in start)."""
+        ok, msg = self.stop()
+        if not ok:
+            return False, f"restart: {msg}"
+        end = time.monotonic() + settle_s
+        while self.external() and time.monotonic() < end:
+            time.sleep(0.1)
+        ok2, msg2 = self.start(cmd)
+        return ok2, f"{msg}; {msg2}"
 
     def tail(self, n=LOG_LINES):
         try:
@@ -203,12 +288,18 @@ class StackProcess:
         return [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in lines]
 
     def status(self):
-        """missing: stack executables not running while the stack is up (e.g. can_node exited: can0 was down)."""
+        """camera: the launch runs the camera (not camera:=false). nodes: each of the launch's nodes (STACK_NODES)
+        running or not; missing: stack executables (STACK_EXES)
+        not running while the stack is up (e.g. can_node exited: can0 was down at start)."""
         if self.alive():
-            st = {"state": "running", "pid": self.pid, "pids": [self.pid]}
+            st = {"state": "running", "pid": self.pid, "pids": [self.pid], "camera": _camera_in(self.pid)}
         else:
             ext = self.external()
             if not ext:
-                return {"state": "stopped", "pid": None, "pids": [], "log": self.tail(), "missing": []}
-            st = {"state": "external", "pid": None, "pids": ext}
-        return dict(st, log=self.tail(), missing=sorted(set(STACK_EXES) - self.present()))
+                return {"state": "stopped", "pid": None, "pids": [], "log": self.tail(), "missing": [], "nodes": {}}
+            launches = self.launches()
+            st = {"state": "external", "pid": None, "pids": ext,
+                  "camera": all(_camera_in(pid) for pid, _ in launches)}
+        present = self.present()
+        return dict(st, log=self.tail(), missing=sorted(set(STACK_EXES) - present),
+                    nodes={n: n in present for n in STACK_NODES})
