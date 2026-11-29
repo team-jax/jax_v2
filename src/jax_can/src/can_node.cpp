@@ -59,7 +59,7 @@ class CanNode : public rclcpp::Node {
       : Node("can_node"),
         iface_(declare_parameter<std::string>("can_interface", "can0")),
         guard_(std::chrono::milliseconds(declare_parameter<int>("feedback_timeout_ms", 200)),
-               static_cast<int>(declare_parameter<int>("max_temperature_c", 60))) {
+               static_cast<int>(declare_parameter<int>("max_temperature_c", 100))) {
     const double resend_hz = declare_parameter<double>("resend_hz", 10.0);
     const double feedback_hz = declare_parameter<double>("feedback_publish_hz", 50.0);
     const double status_hz = declare_parameter<double>("status_hz", 2.0);

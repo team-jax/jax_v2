@@ -5,7 +5,7 @@ import numpy as np
 
 MIN_SAMPLES = 20                  # 1.0 s window at 50 Hz feedback
 FRESH_S = 0.1
-MAX_TEMP_C = 60
+MAX_TEMP_C = 100                  # 사용자 결정 2026-11-28 (60 → 100, can_node max_temperature_c 와 같게). ARCHITECTURE §9 #17
 STILL_RANGE_DEG = 0.2
 STILL_ERPM = 100.0
 SHOULDER_Z_BASE = 1.2125          # shoulder pitch axis in base_link (URDF_1109)

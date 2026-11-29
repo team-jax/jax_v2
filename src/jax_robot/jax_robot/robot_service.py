@@ -47,7 +47,7 @@ from jax_robot.grasp_logic import (GraspError, ManualCube, ResultCheck, SimTruth
                                    can_status_problem, check_start, doc_to_base)
 
 RESULT_TIMEOUT_S = 0.5
-PRESSURE_STALE_S = 0.5
+PRESSURE_STALE_S = 1.2   # 사용자 결정 2026-11-28 (0.5 → 1.2): STM 펌웨어가 송신 실패 때 최대 1 s 기다려 0x006 이 0.5~0.7 s 끊김. ARCHITECTURE §9 #18
 AK45_STALE_S = 0.5
 STATUS_WAIT_S = 2.0
 MISSING_LIMIT = 120              # 2 s without a cube measurement (raise, settle, push only; TODO #9)
