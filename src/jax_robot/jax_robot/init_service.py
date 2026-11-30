@@ -1,8 +1,8 @@
 """init_service: /init (docs/ARCHITECTURE.md §5.4, plan 3).
 
 Order: CAN status -> AK45 feedback window (healthy, still) -> table height (camera depth + TF) ->
-presets (kept if the motor did not reboot, else measured) -> device nodes connected to can_node ->
-a pressure frame (the STM is alive; not with skip_servos) -> set_preset x3 -> /can/arm -> AK45 hold at the current pose
+device nodes connected to can_node -> a pressure frame (the STM is alive; not with skip_servos) -> presets: measured
+again when the arm hangs (one that is held there is let go first), kept when it is up -> set_preset x3 -> /can/arm -> AK45 hold at the current pose
 -> servos to the start pose (0 rad; not with skip_servos, and not when a re-init finds the arm up).
 Nothing changes if a check before arming fails; a failure after arming triggers /can/estop.
 Idle, init_service subscribes to /can/status (2 Hz) and /tf_static (latched; kept from the start like the old
@@ -25,6 +25,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState
+from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer
@@ -32,12 +33,13 @@ from tf2_ros import Buffer
 from jax_common.joints import JointTable, default_table_path
 from jax_interfaces.msg import Ak45Feedback, CommandResult, PressureRaw
 from jax_interfaces.srv import Init, SetPreset
-from jax_robot.init_logic import (Sample, analyze_window, at_hanging, effective_blocks, hold_targets, plan_presets,
-                                  table_d_from_depth)
+from jax_robot.init_logic import (Sample, analyze_window, at_hanging, effective_blocks, hold_targets, let_go,
+                                  plan_presets, table_d_from_depth)
 
 TABLE_D_SPEC_M = 0.4725
 TABLE_D_TOL_M = 0.010
 WINDOW_S = 1.0
+SETTLE_S = 10.0                   # an arm that was let go must hang still within this
 SERVICE_TIMEOUT_S = 5.0
 RESULT_TIMEOUT_S = 2.0
 PROBE_TIMEOUT_S = 0.5
@@ -90,7 +92,10 @@ class InitService(Node):
             "servo": self.create_client(SetPreset, "/servo/set_preset", callback_group=self.cb),
             "arm": self.create_client(Trigger, "/can/arm", callback_group=self.cb),
             "estop": self.create_client(Trigger, "/can/estop", callback_group=self.cb),
+            "release": self.create_client(Trigger, "/can/release", callback_group=self.cb),
         }
+        self.preset_pub = self.create_publisher(Float64MultiArray, "/init/ak45_preset_deg", QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_service(Init, "/init", self._on_init, callback_group=self.cb)
         self.get_logger().info("init_service ready: call /init with the arm hanging still")
 
@@ -228,6 +233,27 @@ class InitService(Node):
     def _blocks(self):
         return effective_blocks({v.key: v.value for v in self.status.values})
 
+    def _window(self):
+        """analyze_window over the next WINDOW_S, from the first sample on (none in 1 s: too few samples)."""
+        end = time.monotonic() + WINDOW_S
+        while not self.samples and time.monotonic() < end:
+            time.sleep(0.01)
+        start = time.monotonic()
+        time.sleep(WINDOW_S)
+        return analyze_window([s for (t, s) in list(self.samples) if t >= start])
+
+    def _let_go(self):
+        """The arm hangs, held by the motors: limp it shows where it really hangs. Returns the measured pose."""
+        self._call("release", Trigger.Request())
+        self._wait(lambda: "None" not in self._blocks().values(), SERVICE_TIMEOUT_S, "/can/status after the release")
+        end = time.monotonic() + SETTLE_S
+        while True:
+            measured, why = self._window()
+            if measured is not None:
+                return measured
+            if time.monotonic() >= end:
+                raise InitError(f"let go to measure the zeros, but the arm does not hang still ({why}): it is limp, Init again")
+
     def _table_d(self, expect_m):
         self._wait(lambda: self.depth is not None and self.K is not None, DEPTH_TIMEOUT_S, "camera depth image")
         try:
@@ -271,15 +297,8 @@ class InitService(Node):
             self._wait(lambda: self.status is not None, SERVICE_TIMEOUT_S, "/can/status (is can_node running?)")
             if _level(self.status.level) >= _level(DiagnosticStatus.ERROR):
                 raise InitError(f"CAN bus: {self.status.message}")
-            # 2-3. feedback window, from the first sample on (the feedback subscription is new; none in 1 s:
-            # the window reports too few samples)
-            end = time.monotonic() + WINDOW_S
-            while not self.samples and time.monotonic() < end:
-                time.sleep(0.01)
-            start = time.monotonic()
-            time.sleep(WINDOW_S)
-            window = [s for (t, s) in list(self.samples) if t >= start]
-            measured, why = analyze_window(window)
+            # 2-3. feedback window
+            measured, why = self._window()
             if measured is None:                 # also for a re-init that keeps every preset (final review #2)
                 raise InitError(why)
             # 4. table height
@@ -298,6 +317,12 @@ class InitService(Node):
                 if self.stm_frames == 0:
                     raise InitError(f"STM not answering: no pressure frame (0x006) in {STM_TIMEOUT_S:.0f} s; reset the "
                                     "STM (nothing changed). The arm alone: skip_servos")
+            # the last check before something changes: a hanging arm is let go and measured again
+            if let_go(self._blocks(), self.presets, measured):
+                measured = self._let_go()
+                presets, new, why2 = plan_presets(self._blocks(), self.presets, measured)
+                if presets is None:
+                    raise InitError(why2)
             # 6-7. presets, arm
             self._call("ak45", SetPreset.Request(preset_deg=presets))
             self._call("finger", SetPreset.Request(preset_deg=[]))
@@ -317,6 +342,7 @@ class InitService(Node):
                 self._command("finger", self.fingers, [0.0] * len(self.fingers), [0, 1, 2, 3, 4, 5])
                 self._command("servo", self.servos, [0.0] * len(self.servos), [6, 7, 8, 9])
             self.presets = {i: p for i, p in zip((1, 2, 3, 4), presets)}
+            self.preset_pub.publish(Float64MultiArray(data=[float(p) for p in presets]))
             res.success = True
             res.ak45_preset_deg = list(presets)
             res.message = (f"ready: presets {[round(p, 2) for p in presets]} deg "

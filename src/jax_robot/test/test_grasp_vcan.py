@@ -271,7 +271,7 @@ def test_stop_then_lower_and_stop_again_then_lower(stack, ros):
     assert hanging(ros), {k: round(v, 1) for k, v in ros.truth().items() if abs(v) >= 3}
 
 
-def test_release_lets_the_arm_fall_and_init_keeps_the_zero(stack, ros):
+def test_release_lets_the_arm_fall_and_init_measures_the_hanging_arm(stack, ros):
     r0 = init(ros)
     run = Run(ros, "sim_truth")
     run.wait_stage("raise", min_t=2.5)                            # still in front of the table: nothing to fall on
@@ -284,8 +284,9 @@ def test_release_lets_the_arm_fall_and_init_keeps_the_zero(stack, ros):
     res, _ = grasp(ros, "lower")
     assert not res.success and "nothing to lower" in res.message, res.message
     time.sleep(1.0)
-    r = init(ros)                                                 # the motors kept their power: so does the zero
-    assert "measured motors none" in r.message and list(r.ak45_preset_deg) == list(r0.ak45_preset_deg), r.message
+    r = init(ros)
+    assert "measured motors [1, 2, 3, 4]" in r.message, r.message
+    assert all(abs(a - b) < 10.0 for a, b in zip(r.ak45_preset_deg, r0.ak45_preset_deg)), (r.message, r0.message)
 
 
 def test_lower_without_a_run_is_refused(stack, ros):

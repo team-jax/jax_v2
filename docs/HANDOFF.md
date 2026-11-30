@@ -54,7 +54,7 @@ SETUP을 글자 그대로 따라 했다(sudo가 필요한 단계 제외, 호스�
 |---|---|---|
 | `can_node` | CAN 소켓을 여는 유일한 프로세스. 인코딩, 송신 허용 목록(0x401–0x404, 0x005), 형식·범위 검사(자르지 않고 거부), arm/비상정지, 모터 보호(피드백 200 ms 끊김·에러·과열이면 그 모터 차단), AK45 10 Hz 유지 재송신 | `jax_can` |
 | `ak45_node`, `finger_node`, `servo_node` | 로봇 각도 ↔ 모터 각도(`m = p + sign·q`), 관절 한계, 명령마다 결과 하나(`/{dev}/command_result`), finger는 압력 `/finger/pressure` | `jax_devices` |
-| `init_service` | `/init`. 늘어뜨린 자세에서 AK45 프리셋을 재고 arm. 다시 init 규칙(재부팅한 모터만 다시 잼) | `jax_robot` |
+| `init_service` | `/init`. 늘어뜨린 자세에서 AK45 프리셋을 재고 arm. 다시 init 규칙(2026-11-30부터: 팔이 늘어져 있으면 4개 모두 새로 잼, 들려 있으면 재부팅한 모터만) | `jax_robot` |
 | `robot_service` | `/robot/grasp`. 체인을 60 Hz로 돌리고 시작·중단 조건을 지킨다 | `jax_robot` + `jax_policy` |
 | `vision_node` | ArUco(DICT_4X4_50 id 0, 40 mm) + 뎁스 → 큐브 위치·yaw, 못 보면 `valid=false` | `jax_vision` |
 

@@ -205,3 +205,25 @@ def test_a_motion_never_starts_outside_a_joint_limit(node):
     node.joint_q[JOINTS[1]] = np.radians(-0.1)                       # AK45_2: limit 0, feedback 0.1 deg below it
     q = node._q_start()
     assert q[1] == 0.0 and q[0] == 0.1 and q[9] == 0.1
+
+
+def test_the_calibration_is_dropped_only_when_init_moved_a_zero(node):
+    """Every Init measures the zeros of a hanging arm (2026-11-30): 0.1 deg of difference keeps the calibration."""
+    from std_msgs.msg import Float64MultiArray
+    cal = object()
+    node._on_presets(Float64MultiArray(data=[1.0, 2.0, 3.0, 4.0]))
+    node._set_cal(cal, "ok")
+    node._on_presets(Float64MultiArray(data=[1.1, 2.0, 2.8, 4.0]))
+    assert node.cal is cal
+    node._on_presets(Float64MultiArray(data=[1.1, 2.0, 2.6, 4.0]))       # 0.4 deg since it was measured
+    assert node.cal is None
+
+
+def test_small_moves_of_a_zero_add_up_before_the_calibration_is_dropped(node):
+    from std_msgs.msg import Float64MultiArray
+    node._on_presets(Float64MultiArray(data=[0.0, 0.0, 0.0, 0.0]))
+    node._set_cal(object(), "ok")
+    node._on_presets(Float64MultiArray(data=[0.2, 0.0, 0.0, 0.0]))
+    assert node.cal is not None
+    node._on_presets(Float64MultiArray(data=[0.4, 0.0, 0.0, 0.0]))
+    assert node.cal is None

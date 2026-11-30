@@ -35,7 +35,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.task import Future
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Float64MultiArray, String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker
 
@@ -65,6 +65,7 @@ PRESSURE_STALE_S = 0.5
 PRESSURE_LOST_S = 10.0
 PLAN_TIMEOUT_S = 10.0
 CAL_STILL_S, CAL_TIMEOUT_S = 1.0, 4.0     # the arm has stopped; /vision/hand_offset answers
+CAL_ZERO_DEG = 0.3                        # an AK45 zero that moved more than this since the calibration voids it (3 mm at the hand)
 AK45_STALE_S = 0.5
 STATUS_WAIT_S = 2.0
 MISSING_LIMIT = 120              # 2 s without a cube measurement (raise, settle, push only; TODO #9)
@@ -161,6 +162,7 @@ class RobotService(Node):
         self.joint_q = {}              # name -> rad (AK45 measured, servos last sent)
         self.ak45_meas_t = None
         self.cal = None                # Calibration
+        self.presets = self.cal_presets = None      # AK45 zeros of the last Init, and those the calibration was measured with
         self.held = None               # (Held, table dz, hand up): a finished grasp still holds the cube
         self.trail = []                # targets sent since the hanging pose (the way back for "lower")
         self.pressure = None           # (monotonic, adc01, force_n)
@@ -176,6 +178,8 @@ class RobotService(Node):
         sub(Pressure, "/finger/pressure", self._on_pressure, rel)
         sub(CubeState, "/vision/cube", self._on_vision, qos_profile_sensor_data)
         sub(PoseStamped, "/sim/truth/cube", self._on_sim_truth, rel)
+        sub(Float64MultiArray, "/init/ak45_preset_deg", self._on_presets, QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.pubs = {d: self.create_publisher(JointState, f"/{d}/command", rel) for d in DEVICES}
         self.marker_pub = self.create_publisher(Marker, "/robot/cube_marker", rel)
         self.arm_cli = self.create_client(Trigger, "/can/arm")
@@ -197,6 +201,12 @@ class RobotService(Node):
                 self._set_cal(None, "영점을 새로 잼: 보정을 다시")
             if not self._status_is("armed"):         # released or restarted: the arm is not where it was left
                 self.trail, self.held = [], None
+
+    def _on_presets(self, msg):
+        self.presets = list(msg.data)
+        if self.cal is not None and (self.cal_presets is None or
+                                     max(abs(a - b) for a, b in zip(self.presets, self.cal_presets)) > CAL_ZERO_DEG):
+            self._set_cal(None, "영점을 새로 잼: 보정을 다시")
 
     def _on_state(self, dev, msg):
         for n, p in zip(msg.name, msg.position):
@@ -336,7 +346,7 @@ class RobotService(Node):
         return run
 
     def _set_cal(self, cal, text):
-        self.cal = cal
+        self.cal, self.cal_presets = cal, self.presets
         self.cal_pub.publish(String(data=json.dumps({"done": cal is not None, "text": text})))
 
     def _s(self, dy):

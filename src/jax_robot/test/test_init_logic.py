@@ -4,7 +4,8 @@ import os
 import numpy as np
 import pytest
 
-from jax_robot.init_logic import Sample, analyze_window, at_hanging, effective_blocks, plan_presets, table_d_from_depth
+from jax_robot.init_logic import (Sample, analyze_window, at_hanging, effective_blocks, let_go, plan_presets,
+                                  table_d_from_depth)
 
 
 def window(n=50, pos=(10.0, -20.0, 30.0, -40.0), drift=None, age=0.02, err=0, temp=30, erpm=0.0, rng=None):
@@ -128,6 +129,35 @@ def test_hold_targets_forgive_a_flicker_at_the_limit():
 def test_servos_stay_when_a_reinit_finds_the_arm_up():
     assert at_hanging([0.0, 0.02, -0.03, 0.05])
     assert not at_hanging([-0.5, 0.0, 0.0, 1.1])
+
+
+OLD = {1: 1.0, 2: 2.0, 3: 3.0, 4: 4.0}
+LIMP = {m: "Released" for m in (1, 2, 3, 4)}
+
+
+def test_a_limp_arm_that_hangs_gets_a_new_zero():
+    """User 2026-11-30: straighten the limp arm by hand, Init, that is 0 (before: only after a restart of the stack)."""
+    measured = [-5.0, 8.0, 20.0, 12.0]
+    assert plan_presets(LIMP, OLD, measured) == (measured, [1, 2, 3, 4], "")
+
+
+def test_one_limp_joint_far_from_its_zero_keeps_all_zeros():
+    for far in ([12.0, 2.0, 3.0, 4.0], [1.0, -9.0, 3.0, 4.0], [1.0, 2.0, 24.0, 4.0], [1.0, 2.0, 3.0, 14.5]):
+        assert plan_presets(LIMP, OLD, far) == ([1.0, 2.0, 3.0, 4.0], [], "")
+
+
+def test_a_held_motor_keeps_its_zero_even_next_to_it():
+    assert plan_presets({m: "None" for m in (1, 2, 3, 4)}, OLD, [1.5, 2.5, 3.5, 4.5]) == ([1.0, 2.0, 3.0, 4.0], [], "")
+
+
+def test_init_lets_go_only_of_an_arm_that_is_held_where_it_hangs():
+    held = {m: "None" for m in (1, 2, 3, 4)}
+    assert let_go(held, OLD, [1.2, 2.0, 7.5, 4.0])
+    assert not let_go(held, OLD, [1.0, 2.0, 3.0, 9.5])                    # up: it would drop
+    assert not let_go(LIMP, OLD, [1.0, 2.0, 3.0, 4.0])                    # already limp
+    assert not let_go({m: "NotArmed" for m in (1, 2, 3, 4)}, None, [1.0, 2.0, 3.0, 4.0])
+    assert not let_go(held, None, [1.0, 2.0, 3.0, 4.0])                   # zero unknown: so is the pose
+    assert not let_go({**held, 2: "MotorError"}, OLD, [1.0, 2.0, 3.0, 4.0])
 
 
 def test_a_released_motor_keeps_its_zero_wherever_the_arm_lies():

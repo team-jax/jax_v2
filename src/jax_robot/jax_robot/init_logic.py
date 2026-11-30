@@ -8,6 +8,7 @@ from jax_common.joints import ak45_joint_deg
 
 HOLD_SLACK_DEG = 0.5              # feedback resolution 0.1 deg: a joint this little outside its limit is at the limit
 HANGING_DEG = 5.0
+ZERO_NEAR_DEG = (10.0, 10.0, 20.0, 10.0)      # a limp AK45 1-4 this near its zero hangs: measured again (3: nothing turns it back)
 MIN_SAMPLES = 20                  # 1.0 s window at 50 Hz feedback
 FRESH_S = 0.1
 MAX_TEMP_C = 100                  # 사용자 결정 2026-11-28 (60 → 100, can_node max_temperature_c 와 같게). ARCHITECTURE §9 #17
@@ -17,7 +18,8 @@ SHOULDER_Z_BASE = 1.2125          # shoulder pitch axis in base_link (URDF_1109)
 TABLE_Z_BAND = (0.4, 1.1)         # base_link z kept when looking for the table (drops floor, stand top)
 BIN_M = 0.005
 MIN_TABLE_FRACTION = 0.10
-KEEP_BLOCKS = ("None", "Released")          # feedback continuous since the last arm: preset still valid
+KEEP_BLOCKS = ("None", "Released")          # feedback continuous since the last arm: preset still valid (Released and
+                                            # hanging: measured again all the same)
 MEASURE_BLOCKS = ("NotArmed", "NeedsRearm")  # never armed / rebooted since: measure a new preset
 
 
@@ -79,6 +81,18 @@ def effective_blocks(kv):
     return out
 
 
+def _all_within(status, blocks, old, measured, limits):
+    ms = [m for m in (1, 2, 3, 4) if status.get(m) in blocks]
+    return bool(ms) and measured is not None and all(
+        old is not None and m in old and abs(measured[m - 1] - old[m]) <= limits[m - 1] for m in ms)
+
+
+def let_go(status, old, measured):
+    """The motors hold the arm where it hangs: /init may let it go to measure the zeros again."""
+    return (all(status.get(m) in KEEP_BLOCKS + MEASURE_BLOCKS for m in (1, 2, 3, 4))
+            and _all_within(status, ("None",), old, measured, [HANGING_DEG] * 4))
+
+
 def plan_presets(status, old, measured):
     """(presets for motors 1-4, motors measured anew, reason). status: motor -> effective Block string."""
     for m in (1, 2, 3, 4):
@@ -86,8 +100,9 @@ def plan_presets(status, old, measured):
         if b not in KEEP_BLOCKS + MEASURE_BLOCKS:
             return None, [], f"motor {m}: {b}"
     out, new = [], []
+    hangs = _all_within(status, ("Released",), old, measured, ZERO_NEAR_DEG)      # one joint far off: the arm lies somewhere
     for m in (1, 2, 3, 4):
-        if status[m] in KEEP_BLOCKS:
+        if status[m] in KEEP_BLOCKS and not (hangs and status[m] == "Released"):
             if old is None or m not in old:
                 # can_node holds this motor with a preset set before this init_service started: the arm is
                 # not necessarily at robot 0, so measuring now would give a wrong preset

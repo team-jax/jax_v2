@@ -11,8 +11,9 @@ import rclpy
 from ament_index_python.packages import get_package_prefix
 from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.executors import SingleThreadedExecutor
-from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64MultiArray
 
 from jax_interfaces.msg import Ak45Feedback, CommandResult
 from jax_interfaces.srv import Init, SimFault, SimReset
@@ -187,6 +188,58 @@ def test_reinit_keeps_presets_without_reboot(stack, ros):
     assert list(r2.ak45_preset_deg) == list(r1.ak45_preset_deg)
     time.sleep(1.0)
     assert abs(ros.truth_deg(ELBOW) - 20.0) < 0.5, ros.truth_deg(ELBOW)
+
+
+def send_ak(ros, joint, deg, motor):
+    m = JointState()
+    m.header.stamp = ros.node.get_clock().now().to_msg()
+    m.name, m.position = [joint], [math.radians(deg)]
+    ros.ak45.publish(m)
+    key = (m.header.stamp.sec, m.header.stamp.nanosec)
+    assert ros.wait(lambda: any((r.header.stamp.sec, r.header.stamp.nanosec) == key and list(r.sent_id) == [motor]
+                                for r in list(ros.msgs["result"])), 2.0)
+
+
+def test_init_of_a_hanging_arm_measures_the_zero_again(stack, ros):
+    """User 2026-11-30: every Init takes the hanging pose as the new 0; before, only a restart of the stack did."""
+    r1 = init(ros, skip=True)
+    assert r1.success, r1.message
+    send_ak(ros, AK[2], 4.0, 3)                               # AK45_3 (vertical axis: nothing turns it back) 4 deg off
+    assert ros.wait(lambda: abs(ros.truth_deg(AK[2]) - 4.0) < 0.5, 3.0)
+    wait_still(ros)
+    r2 = init(ros, skip=True)
+    assert r2.success and "measured motors [1, 2, 3, 4]" in r2.message, r2.message
+    moved = [b - a for a, b in zip(r1.ak45_preset_deg, r2.ak45_preset_deg)]
+    assert abs(moved[2] - ros.truth_deg(AK[2])) < 0.5 and 2.0 < moved[2] < 6.0, (moved, ros.truth_deg(AK[2]))
+    assert can_armed(ros) and all(ros.msgs["feedback"][-1].commandable)
+    before = ros.truth_deg(AK[2])
+    time.sleep(1.0)
+    assert abs(ros.truth_deg(AK[2]) - before) < 0.5           # and holds it there
+
+
+def test_init_after_release_takes_the_pose_the_arm_was_put_in(stack, ros):
+    r1 = init(ros, skip=True)
+    send_ak(ros, AK[2], 12.0, 3)
+    assert ros.wait(lambda: abs(ros.truth_deg(AK[2]) - 12.0) < 0.5, 3.0)
+    assert ros.call(Trigger, "/can/release", Trigger.Request()).success
+    time.sleep(1.0)
+    wait_still(ros)
+    r2 = init(ros, skip=True)
+    assert r2.success and "measured motors [1, 2, 3, 4]" in r2.message, r2.message
+    assert abs(r2.ak45_preset_deg[2] - r1.ak45_preset_deg[2] - ros.truth_deg(AK[2])) < 0.5, (r2.message, ros.truth_deg(AK[2]))
+
+
+def test_init_publishes_the_zeros_it_set(stack, ros):
+    """robot_service drops the calibration when they moved."""
+    r = init(ros, skip=True)
+    got = []
+    s = ros.node.create_subscription(Float64MultiArray, "/init/ak45_preset_deg", got.append,
+                                     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    try:
+        assert ros.wait(lambda: bool(got), 5.0)
+        assert list(got[-1].data) == list(r.ak45_preset_deg)
+    finally:
+        ros.node.destroy_subscription(s)
 
 
 def test_reinit_with_the_arm_up_leaves_the_servos(stack, ros):
