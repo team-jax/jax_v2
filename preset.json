@@ -1,6 +1,6 @@
 {
   "format": "jax servo preset 1",
-  "saved": "2026-11-29 12:37:27",
+  "saved": "2026-11-30 11:00:39",
   "servo": {
     "0": {
       "name": "F1_1",
@@ -40,7 +40,7 @@
     "7": {
       "name": "W_X",
       "joint": "wrist_yaw_to_hand_base",
-      "zero_deg": 90.0
+      "zero_deg": 85.0
     },
     "8": {
       "name": "W_YAW",

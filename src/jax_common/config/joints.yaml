@@ -21,7 +21,7 @@ servo:
   - {id: 4, name: F2_2,    joint: finger_1_2_to_finger_2_2,    isaac: 11, sign: 1, zero_deg: 0,   limit_deg: [0, 90]}    # 옆 끝 (서보 0° = 곧게, 실측 2026-11-28)
   - {id: 5, name: F3_2,    joint: finger_3_1_to_finger_3_2,    isaac: 13, sign: 1, zero_deg: 0,   limit_deg: [0, 90]}    # 엄지 끝 (서보 0° = 곧게, 실측 2026-11-28)
   - {id: 6, name: F_ROT,   joint: hand_base_to_rotation_base,  isaac: 9,  sign: 1, zero_deg: 175, limit_deg: [-180, 0]}
-  - {id: 7, name: W_X,     joint: wrist_yaw_to_hand_base,      isaac: 6,  sign: 1, zero_deg: 90,  limit_deg: [-120, 120]}
+  - {id: 7, name: W_X,     joint: wrist_yaw_to_hand_base,      isaac: 6,  sign: -1, zero_deg: 90, limit_deg: [-120, 120]}  # servo replaced 2026-11-30: turns the other way (user, on the robot)
   # 8 / 9: on the real robot line 9 bends the wrist and line 8 twists the forearm (user 2026-11-29: "9 moved, the joint shown
   # as 8 moved"; HANDOFF A3). v1's names W_YAW / W_PITCH do not say it. 9 sign -1: a larger servo angle bends backward, the
   # model's + is forward. 8 sign +1 is inferred (A3 2026-11-28): confirm with +5 deg before a grasp.

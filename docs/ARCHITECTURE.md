@@ -112,7 +112,7 @@ v1 대비 고칠 점 (`can_node`에 반영):
 | 4 | F2_2 | 11 (옆 끝 마디) | finger_node |
 | 5 | F3_2 | 13 (엄지 끝 마디) | finger_node |
 | 6 | F_ROT | 9 (RotationBody, MG90S) | servo_node |
-| 7 | W_X | 6 (손 비틀기, MG996R) | servo_node |
+| 7 | W_X | 6 (손 비틀기, MG996R), 부호 −1: 2026-11-30 서보 교체 뒤 반대로 돎(사용자, 실물) | servo_node |
 | 8 | W_YAW | **4 (아래팔 비틀기)** 실물 2026-11-29 | servo_node |
 | 9 | W_PITCH | **5 (손목 꺾기)**, 부호 −1, 실물 2026-11-29: 9번 명령에 이 관절이 움직임 | servo_node |
 
