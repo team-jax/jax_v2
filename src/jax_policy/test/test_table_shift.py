@@ -109,3 +109,19 @@ def test_grasps_at_other_table_heights_in_mujoco(d, dx, dy):
             w.step()
     assert o.stage == "done", o.reason
     assert w.cube_pose()[0][2] - c0[2] >= 0.04
+
+
+def test_the_twists_stay_near_the_push_end_while_lifting():
+    """Real robot 2026-11-30: holding the last degrees of the hand's orientation with the wrist nearly straight swung the
+    forearm and hand twist servos 89 deg apart and back during a lift."""
+    kin, s = Kinematics(URDF), None
+    s = HandShift(kin, REAL_LIMITS)
+    s.twist = (math.radians(-9.0), math.radians(8.0))
+    q = np.zeros(14)
+    for wrist in np.linspace(30.0, -10.0, 120):                  # the wrist goes through straight, as in that lift
+        q[:7] = np.radians([-7.0, 0.0, 7.0, 49.0 + (30.0 - wrist) * 1.1, -9.0, wrist, 8.0])
+        q7 = s.solve(q, 0.01)
+        assert abs(q7[4] - s.twist[0]) <= math.radians(30.5) and abs(q7[6] - s.twist[1]) <= math.radians(30.5)
+    r = q.copy()
+    r[:7] = q7
+    assert np.linalg.norm(kin.fk(r).hand_pos - kin.fk(q).hand_pos - [0, 0, 0.01]) < 0.004

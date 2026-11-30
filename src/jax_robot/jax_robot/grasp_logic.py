@@ -104,6 +104,12 @@ class VisionCube:
         elif self.vanished_stamp is None:
             self.vanished_stamp = stamp_s
 
+    def alive(self, now_s: float) -> bool:
+        return self.latest_msg_stamp is not None and now_s - self.latest_msg_stamp <= STALE_S
+
+    def seen(self, now_s: float) -> bool:
+        return self.latest_is_valid and self.latest_valid is not None and now_s - self.latest_valid[0] <= STALE_S
+
     def start(self, now_s: float):
         if not self.latest_is_valid or self.latest_valid is None:
             raise GraspError("no cube: /vision/cube has no valid measurement (is vision_node running and the "
@@ -297,8 +303,8 @@ class ResultCheck:
 
 
 # ------------------------------------------------------------- 내리기 (docs/superpowers/specs/2026-11-29-stop-recovery-design.md)
-LOWER_AK45_RAD_S = 0.5      # half the raise's limit
-LOWER_SERVO_RAD_S = 1.0
+LOWER_AK45_RAD_S = 0.4      # at 0.5 the real arm was 9 deg behind (it is stopped at 10)
+LOWER_SERVO_RAD_S = 0.7
 LOWER_START_MAX_RAD = math.radians(15.0)
 _LOWER_RATE = np.array([LOWER_AK45_RAD_S] * 4 + [LOWER_SERVO_RAD_S] * 10)      # JOINTS order: AK45 1-4 first
 
@@ -408,3 +414,66 @@ def hand_up(m: float) -> float:
     if not 0.0 <= float(m) <= HAND_UP_MAX_M + 1e-9:
         raise GraspError(f"hand clearance {1000 * m:.0f} mm: must be within 0..{1000 * HAND_UP_MAX_M:.0f} mm")
     return float(m)
+
+
+# ------------------------------------------------------------- is the cube in the hand, without pads (2026-11-30)
+class CarryJudge:
+    """The hand has gone up and the camera no longer sees the cube lying there: the hand carries it. The marker is hidden or
+    tilted in the hand (vision_node calls it invalid then), but a cube left behind lies in plain view. Right on all four
+    recorded real attempts (three held, one missed; all pads read 0). While carried the cube moves with the fingertips."""
+    RISE_M = 0.03
+    UNSEEN_S = 1.0
+
+    def __init__(self):
+        self.z0 = self.seen_t = self.pos = self.tip = self.rest_z = None
+        self.carried = False
+
+    def step(self, now_s, pos, tip, camera_alive):
+        """(carried, cube position or None). pos: the cube as the camera sees it now (None: not seen), tip: fingertips."""
+        tip = np.asarray(tip, float)
+        if self.z0 is None:
+            self.z0, self.seen_t = tip[2], now_s
+        if pos is not None:
+            self.seen_t, self.pos, self.tip = now_s, np.asarray(pos, float), tip
+            if self.rest_z is None:
+                self.rest_z = self.pos[2]
+        if pos is not None and self.pos[2] - self.rest_z >= self.RISE_M:      # seen in the air
+            self.carried = True
+            return True, pos
+        up = tip[2] - self.z0 >= self.RISE_M
+        self.carried = bool(camera_alive and up and self.pos is not None and now_s - self.seen_t >= self.UNSEEN_S)
+        if pos is None and self.carried:
+            return True, self.pos + tip - self.tip
+        return self.carried, pos
+
+
+# ------------------------------------------------------------- calibration of the hand against the camera (2026-11-30)
+CAL_CELLS = (("왼쪽", -0.06, -0.16), ("가운데", -0.08, -0.08), ("오른쪽", -0.08, 0.0))      # name, dx, dy
+CAL_UP_M = 0.04             # the hand works this much higher than for a grasp: nothing to touch
+CAL_Z_MAX_M = 0.008         # a hand lower than the joints say is raised by at most this; it is never lowered
+
+
+class Calibration:
+    """Offsets (document frame, m) measured at CAL_CELLS; add them to a place the camera sees to get it for the joints.
+    Between the cells: linear in dy, outside: the nearest. Void as soon as an AK45 gets a new zero."""
+
+    def __init__(self, measured):
+        self.at = sorted((dy, np.asarray(o, float)) for dy, o in measured)
+
+    def offset(self, dy):
+        dys = [d for d, _ in self.at]
+        return np.array([np.interp(dy, dys, [o[i] for _, o in self.at]) for i in range(3)])
+
+    def raised(self, dy):
+        return float(min(max(self.offset(dy)[2], 0.0), CAL_Z_MAX_M))
+
+
+def base_to_doc_vector(v):
+    """A direction in base_link -> document frame (document x = base y, y = -base x)."""
+    return np.array([v[1], -v[0], v[2]], float)
+
+
+def zero_lost(kv):
+    """/can/status values: an AK45 has, or will get, another zero than at the last Init (a reboot, never armed)."""
+    return any(kv.get(f"ak45_{i}_hold", kv.get(f"ak45_{i}")) in ("NotArmed", "NeedsRearm", "NoFeedback", None)
+               for i in AK45_IDS)

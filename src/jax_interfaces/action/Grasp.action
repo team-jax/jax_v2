@@ -6,6 +6,8 @@
 #               + (dx_m, dy_m), yaw yaw_deg; no measurement during the grasp
 #   "lower"     no grasp: the arm goes back the way the last run came, to the hanging pose (a held cube is put down where
 #               it was picked up); clears a STOP. Success = stage "done".
+#   "calibrate" no grasp: shows the hand to the camera at three places over the empty table and measures where it really is
+#               (/vision/hand_offset); later camera grasps and places use it (robot_service, until an AK45 gets a new zero)
 #   "place"     no grasp: puts the held cube (a finished grasp) down at the reference + (dx_m, dy_m), then the arm goes to the
 #               hanging pose (jax_policy.place). Refused before moving when the cell is out of reach.
 # dx_m, dy_m are used only by "manual" and "place", yaw_deg only by "manual".
@@ -15,6 +17,8 @@ float64 dy_m
 float64 yaw_deg
 float64 table_d_m            # shoulder pitch axis -> table top (m), 0: 0.4725 (the trained height). The hand is moved by the
                              # difference (jax_policy.table_shift); outside 0.4225..0.5125 or out of reach: refused
+bool no_pressure             # "vision": the cube is held when the hand is up and the camera no longer sees it lying (no pads)
+float64 grip                 # no_pressure: 0 gentle .. 1 all the servos have (jax_policy.grasp.grip_limit)
 float64 hand_up_m            # the hand works this much higher over the table (m), 0..0.010: the fingers press it less
 ---
 bool success

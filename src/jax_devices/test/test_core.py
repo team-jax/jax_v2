@@ -136,3 +136,37 @@ def test_line_9_bends_the_wrist_and_line_8_twists_the_forearm():
     assert ids == [8] and abs(deg[0] - 120.0) < 1e-9
     for j, lo, hi in (("wrist_pitch_to_wrist_yaw", -8.6, 55.5), ("under_arm_to_wrist_pitch", -68.6, 57.4)):
         c.to_motor([j], [math.radians(lo)]), c.to_motor([j], [math.radians(hi)])        # what the grasp chain uses
+
+
+# ------------------------------------------------------------- servos are never told to jump (2026-11-30)
+def test_ramp_walks_to_a_far_target_and_passes_near_ones():
+    from jax_devices.core import SERVO_MAX_DEG_S, ServoRamp
+    r, t = ServoRamp(), 0.0
+    assert r.step(7, 90.0, t) == 90.0                              # unknown place: as it is
+    r.sent(7, 90.0, t)
+    for k in range(1, 61):                                         # 60 Hz at 57 deg/s: passes
+        t = k / 60
+        d = 90.0 + 57.0 * t
+        assert r.step(7, d, t) == d
+        r.sent(7, d, t)
+    assert not r.goal
+    t, seen = t + 1.0, []
+    a = r.step(7, 90.0, t)
+    while True:
+        seen.append(a)
+        r.sent(7, a, t)
+        if 7 not in r.goal:
+            break
+        t += 1 / 50
+        a = r.step(7, r.goal[7], t)
+    v = [abs(b - a) * 50 for a, b in zip(seen, seen[1:])]
+    assert seen[-1] == 90.0 and max(v) <= SERVO_MAX_DEG_S + 16 and len(seen) > 25
+    r.step(7, 150.0, t)
+    r.refused(7)
+    assert not r.goal
+
+
+def test_the_first_command_of_a_servo_is_not_known_to_be_far():
+    from jax_devices.core import ServoRamp
+    r = ServoRamp()
+    assert r.step(3, 10.0, 0.0) == 10.0 and not r.goal

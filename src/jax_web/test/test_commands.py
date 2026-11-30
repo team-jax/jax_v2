@@ -32,7 +32,7 @@ def test_allowed_commands_map_to_actions(g):
     assert d.ok and d.action == "init"
     d = grasp(g, source="vision")
     assert d.ok and d.action == "grasp" and d.args == {"source": "vision", "dx": 0.0, "dy": 0.0, "yaw": 0.0,
-                                                         "table_d_m": 0.0, "hand_up_m": 0.0}
+                                                         "table_d_m": 0.0, "hand_up_m": 0.0, "no_pressure": False, "grip": 0.2}
 
 
 def test_reset_rejected_in_real(g):
@@ -72,7 +72,7 @@ def test_init_and_reset_rejected_while_grasping(g):
 def test_manual_needs_numbers_in_range(g):
     ok = grasp(g, source="manual", dx=0.05, dy=-0.1, yaw=30)
     assert ok.ok and ok.args == {"source": "manual", "dx": 0.05, "dy": -0.1, "yaw": 30.0, "table_d_m": 0.0,
-                                  "hand_up_m": 0.0}
+                                  "hand_up_m": 0.0, "no_pressure": False, "grip": 0.2}
     g.grasp_ended()
     for bad in ({"dx": 0.5}, {"dy": -0.31}, {"yaw": 46}, {"dx": "0.1"}, {"dx": float("nan")}, {"yaw": True},
                 {"dx": None}):
@@ -322,3 +322,13 @@ def test_put_is_a_run_with_a_target(g):
     g.grasp_ended()
     for bad in ({"dx": 0.5, "dy": 0}, {"dx": "0", "dy": 0}, {"dx": 0}):
         assert not g.check(dict({"cmd": "put"}, **bad), "REAL", "a", T0).ok, bad
+
+
+def test_calibrate_is_a_run_and_no_pressure_goes_with_the_grasp(g):
+    d = g.check({"cmd": "calibrate", "table_cm": 46.25}, "REAL", "a", T0)
+    assert d.ok and d.action == "calibrate" and d.args["source"] == "calibrate" and d.args["table_d_m"] == pytest.approx(0.4625)
+    assert not g.check({"cmd": "calibrate"}, "REAL", "b", T0).ok                  # one run at a time
+    g.grasp_ended()
+    assert g.check({"cmd": "grasp", "source": "vision", "no_pressure": True}, "REAL", "a", T0).args["no_pressure"] is True
+    g.grasp_ended()
+    assert not g.check({"cmd": "grasp", "source": "vision", "no_pressure": 1}, "REAL", "a", T0).ok

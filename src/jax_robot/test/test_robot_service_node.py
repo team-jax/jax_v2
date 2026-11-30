@@ -13,6 +13,7 @@ from rclpy.experimental import EventsExecutor
 
 from jax_interfaces.action import Grasp
 from jax_interfaces.msg import CubeState
+from jax_policy.constants import JOINTS
 from jax_robot.grasp_logic import GraspError
 from jax_robot.robot_service import PRESSURE_LOST_S, PRESSURE_STALE_S, RobotService, _Run
 
@@ -197,3 +198,10 @@ def test_start_waits_for_a_pressure_frame(node, monkeypatch, comes_back):
         node.status = node.status_t = node.pressure = None
     want = "no cube" if comes_back else "finger pressure"
     assert task.done() and want in task.result(), task.result()
+
+
+def test_a_motion_never_starts_outside_a_joint_limit(node):
+    node.joint_q = {j: 0.1 for j in JOINTS}
+    node.joint_q[JOINTS[1]] = np.radians(-0.1)                       # AK45_2: limit 0, feedback 0.1 deg below it
+    q = node._q_start()
+    assert q[1] == 0.0 and q[0] == 0.1 and q[9] == 0.1

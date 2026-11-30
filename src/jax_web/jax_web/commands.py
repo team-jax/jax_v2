@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from jax_policy.table_shift import D_MAX_M, D_MIN_M
 
 ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint",
-           "zero_here", "lower", "release", "place", "put")
+           "zero_here", "lower", "release", "place", "put", "calibrate")
 CONTROL = ("can_up", "stack_start", "stack_stop", "stack_restart")
 STARTS = ("stack_start", "stack_restart")      # optional "camera": true/false (absent: web_node's stack_camera)
 FINGER_SERVO_IDS = range(0, 6)       # finger_node: servo 0-5; servo_node: 6-9 (jax_devices.device_node)
@@ -94,6 +94,12 @@ class CommandGate:
                                                                       ("yaw", MANUAL_YAW_MAX_DEG))}
             bad = [k for k, v in args.items() if v is None]
             return Decision(False, "place", {}, f"{bad[0]}: bad number") if bad else Decision(True, "place", args)
+        if name == "calibrate":                    # the hand shown to the camera: a run like a grasp
+            table, why = _table(cmd)
+            if why:
+                return Decision(False, "calibrate", {}, why)
+            self.grasp_client, self.cancel_sent = client_id, False
+            return Decision(True, "calibrate", {"source": "calibrate", "dx": 0.0, "dy": 0.0, "yaw": 0.0, "table_d_m": table})
         if name == "put":                          # the held cube to the reference + (dx, dy): a run like a grasp
             xy = [_number(cmd.get(k), MANUAL_XY_MAX_M) for k in ("dx", "dy")]
             if None in xy:
@@ -147,7 +153,14 @@ class CommandGate:
         up = _number(cmd.get("hand_up_mm", 0), HAND_UP_MAX_MM)
         if up is None or up < 0:
             return Decision(False, "grasp", {}, f"hand_up_mm: a number within 0..{HAND_UP_MAX_MM:g} mm")
-        args = {"source": source, "dx": 0.0, "dy": 0.0, "yaw": 0.0, "table_d_m": table, "hand_up_m": up / 1000.0}
+        grip = _number(cmd.get("grip", 20), 100.0)
+        if grip is None or grip < 0:
+            return Decision(False, "grasp", {}, "grip: 0..100 %")
+        no_pressure = cmd.get("no_pressure", False)
+        if not isinstance(no_pressure, bool):
+            return Decision(False, "grasp", {}, "no_pressure: true or false")
+        args = {"source": source, "dx": 0.0, "dy": 0.0, "yaw": 0.0, "table_d_m": table, "hand_up_m": up / 1000.0, "no_pressure": no_pressure,
+                "grip": grip / 100.0}
         if source == "manual":
             for key, limit in (("dx", MANUAL_XY_MAX_M), ("dy", MANUAL_XY_MAX_M), ("yaw", MANUAL_YAW_MAX_DEG)):
                 if key in cmd:

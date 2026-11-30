@@ -37,10 +37,11 @@ from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker
@@ -200,6 +201,9 @@ class WebNode(Node):
         self.ex = None                        # the executor (main): image subscription changes run in its thread
         sub(CameraInfo, INFO_TOPIC, self._on_camera_info, qos_profile_sensor_data)
         sub(Marker, "/robot/cube_marker", self._on_cube_marker, 10)
+        sub(String, "/vision/info", self._on_vision_info, 10)
+        sub(String, "/robot/calibration", self._on_calibration, QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # control page
         sub(Ak45Feedback, "/can/ak45/feedback", self._on_feedback_msg, qos_profile_sensor_data)
         for dev in ("finger", "servo"):
@@ -251,6 +255,18 @@ class WebNode(Node):
             s = msg.status[0]
             self._with(self.state.on_can_status, _level(s.level), {v.key: v.value for v in s.values},
                        time.monotonic())
+
+    def _on_calibration(self, msg):
+        try:
+            self._with(self.state.on_calibration, json.loads(msg.data))
+        except ValueError:
+            pass
+
+    def _on_vision_info(self, msg):
+        try:
+            self._with(self.state.on_vision_info, json.loads(msg.data), time.monotonic())
+        except ValueError:
+            pass
 
     def _on_vision(self, msg):
         valid = bool(msg.valid) and msg.header.frame_id == BASE_FRAME
@@ -329,7 +345,8 @@ class WebNode(Node):
         if not await self._wait(self.action.server_is_ready, REACH_S):
             return False, "/robot/grasp not available"
         goal = Grasp.Goal(cube_source=args["source"], dx_m=args["dx"], dy_m=args["dy"], yaw_deg=args["yaw"],
-                          table_d_m=args.get("table_d_m", 0.0), hand_up_m=args.get("hand_up_m", 0.0))
+                          table_d_m=args.get("table_d_m", 0.0), hand_up_m=args.get("hand_up_m", 0.0), no_pressure=args.get("no_pressure", False),
+                          grip=args.get("grip", 0.2))
         f = self.action.send_goal_async(goal, feedback_callback=self._on_feedback)
         if not await self._wait(f.done, REACH_S):
             # told the operator it failed: a goal accepted after all is canceled at once
@@ -481,7 +498,7 @@ class WebNode(Node):
                         yaw_deg=d.args["yaw"], keep_robot=True), REPLY_S["reset"])
                 elif d.action == "release":
                     ok, msg = await self._call(self.release, Trigger.Request(), REPLY_S["stop"])
-                elif d.action in ("grasp", "lower", "put"):
+                elif d.action in ("grasp", "lower", "put", "calibrate"):
                     ok, msg = await self._grasp(client_id, d.args)
                     if not ok:
                         self.gate.grasp_ended()

@@ -95,6 +95,8 @@ class Chain:
         self.q_h = np.zeros(8)
         self.handover = None
         self.reason = ""
+        self.first_max = None                # grasp.grip_limit: without pads
+        self.carried = None                  # grip judged from outside (True / False); None: by the pads
 
     def _clip(self, q):
         return np.clip(q, self.limits[:, 0], self.limits[:, 1])
@@ -146,6 +148,8 @@ class Chain:
         self.q_prev = self.q_tgt.copy()
         self.afilter = ActionFilter()
         self.close = FingerClose()
+        if self.first_max is not None:
+            self.close.first_max = np.asarray(self.first_max, float)
         self.lift = LiftIK(self.kin, self.limits)
         self.lift.start(self.q_tgt)
         self.ret = ReturnL()
@@ -184,7 +188,7 @@ class Chain:
         self.q_des = self.q_start + w * (q - self.q_start)
         self.q_prev, self.q_tgt = self.q_tgt, q
         self.stage = "return" if self.returning else "grasp"
-        if self.returning and self.done.step(self.ret.finished, q[:7], rise, pads_n):
+        if self.returning and self.done.step(self.ret.finished, q[:7], rise, pads_n, self.carried):
             self.stage = "done"
             self.handover = self._handover(q, rise, pads_n)
         elif not self.returning and self.k + 1 >= self.timeout_steps:

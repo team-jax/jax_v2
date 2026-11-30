@@ -5,24 +5,34 @@ Inputs: /camera/camera/color/image_raw (rgb8, bgr8, mono8), /camera/camera/align
 One message per pair, stamped with the colour image; valid=false (zeros) when the cube is not found, never
 a stale value (filling gaps is robot_service's job, TODO #9).
 """
+import json
+import math
+import os
+import threading
+
 import message_filters
 import numpy as np
 import rclpy
+from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 
 from jax_interfaces.msg import CubeState
+from jax_interfaces.srv import HandOffset
 from jax_vision.detect import CubeDetection, MarkerSpec, detect_cube, invalid
+from jax_vision.hand_offset import HandModel, depth_points, hand_offset, table_distance
 
 COLOR_TOPIC = "/camera/camera/color/image_raw"
 DEPTH_TOPIC = "/camera/camera/aligned_depth_to_color/image_raw"
 INFO_TOPIC = "/camera/camera/color/camera_info"
 BASE_FRAME = "base_link"
 SYNC_QUEUE, SYNC_SLOP_S = 10, 0.02
+INFO_S = 1.0
 
 
 def _rows(msg: Image, bytes_per_px: int) -> np.ndarray:
@@ -84,6 +94,13 @@ class VisionNode(Node):
         self.sync = message_filters.ApproximateTimeSynchronizer([color, depth], queue_size=SYNC_QUEUE,
                                                                 slop=SYNC_SLOP_S)
         self.sync.registerCallback(self._on_pair)
+        self.depth = self.hand = None            # /vision/hand_offset: the newest depth image; the model (loaded at first use)
+        self.cube_xy = None
+        self.frames, self.frames_t = 0, None
+        self.info_pub = self.create_publisher(String, "/vision/info", 10)
+        self.create_timer(INFO_S, self._info)
+        self.create_service(HandOffset, "/vision/hand_offset", self._on_hand_offset)
+        threading.Thread(target=self._load_hand, daemon=True).start()
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.get_logger().info(f"vision_node: marker {self.spec.dictionary} id {self.spec.marker_id}, "
@@ -95,6 +112,47 @@ class VisionNode(Node):
             self._warned_distortion = True
             self.get_logger().warn(f"camera_info has lens distortion {list(msg.d)}: vision_node ignores it "
                                    "(K only); corners will be off near the image edges")
+
+    def _info(self):
+        """What the page shows under the camera picture (/vision/info, JSON)."""
+        now = self.get_clock().now().nanoseconds * 1e-9
+        fps = 0.0 if self.frames_t is None else self.frames / max(now - self.frames_t, 1e-3)
+        self.frames, self.frames_t = 0, now
+        out = {"fps": round(fps, 1), "marker": self.spec.marker_id}
+        try:
+            d, T = self.depth, None
+            if d is not None and fps > 0 and self.K is not None:
+                T = transform_to_matrix(self.tf.lookup_transform(BASE_FRAME, d.header.frame_id, Time()))
+                t = table_distance(depth_points(depth_to_mm(d), self.K, T))
+                out.update(w=d.width, h=d.height, pitch_deg=round(math.degrees(math.asin(-T[2, 2])), 1),
+                           table_cm=None if t is None else round(100 * t, 1),
+                           height_cm=None if t is None else round(100 * (T[2, 3] - (1.2125 - t)), 1))
+        except Exception as e:
+            self.get_logger().warn(f"info: {e}", throttle_duration_sec=30.0)
+        self.info_pub.publish(String(data=json.dumps(out)))
+
+    def _load_hand(self):
+        try:
+            share = os.path.join(get_package_share_directory("jax_description"), "robot_v3")
+            self.hand = HandModel(os.path.join(share, "urdf", "JAXV3_Assembly.urdf"),
+                                  os.path.join(share, "meshes", "JAXV3_Assembly"))
+        except Exception as e:                    # the cube is still found without it
+            self.get_logger().warn(f"hand model not loaded, no /vision/hand_offset: {e!r}")
+
+    def _on_hand_offset(self, req, res):
+        try:
+            if self.hand is None or self.depth is None or self.K is None:
+                raise ValueError("no hand model" if self.hand is None else "no depth image")
+            T = transform_to_matrix(self.tf.lookup_transform(BASE_FRAME, self.depth.header.frame_id, Time()))
+            t, res.message = hand_offset(depth_points(depth_to_mm(self.depth), self.K, T), self.hand.at(req.q14),
+                                         req.table_z, self.cube_xy)
+            res.success = t is not None
+            if t is not None:
+                res.offset.x, res.offset.y, res.offset.z = (float(v) for v in t)
+        except Exception as e:
+            res.success, res.message = False, f"hand offset: {e}"
+        self.get_logger().info(f"hand offset: {res.message}")
+        return res
 
     def _detect(self, color, depth) -> CubeDetection:
         if self.K is None:
@@ -110,6 +168,8 @@ class VisionNode(Node):
         return detect_cube(image_to_gray(color), depth_to_mm(depth), self.K, T, self.spec)
 
     def _on_pair(self, color, depth):
+        self.depth = depth
+        self.frames += 1
         try:
             det = self._detect(color, depth)
         except Exception as e:                    # never let one bad frame kill the node
@@ -123,6 +183,7 @@ class VisionNode(Node):
             m.position.x, m.position.y, m.position.z = (float(v) for v in det.position)
             m.yaw_deg = float(det.yaw_deg)
             m.confidence = float(det.confidence)
+            self.cube_xy = (m.position.x, m.position.y)
         m.valid = bool(det.valid)
         self.pub.publish(m)
 

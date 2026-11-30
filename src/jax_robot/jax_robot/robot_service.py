@@ -32,26 +32,30 @@ from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.executors import ExternalShutdownException
 from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.task import Future
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker
 
 from jax_common import preset
 from jax_common.joints import JointTable, default_table_path, with_zero
 from jax_interfaces.action import Grasp
+from jax_interfaces.srv import HandOffset
 from jax_interfaces.msg import CommandResult, CubeState, Pressure
 from jax_policy.chain import Chain, ChainError, StepInput
-from jax_policy.constants import DT, D_SPEC, JOINTS, LIMITS_V3_RAD
+from jax_policy.constants import CUBE_REF_XY, DT, D_SPEC, JOINTS, LIMITS_V3_RAD
 from jax_policy.kinematics import Kinematics
 from jax_policy.paths import default_deploy_dir, default_urdf
 from jax_policy.policy import OnnxPolicy
 from jax_policy.place import Held, approach, plan_place
+from jax_policy.grasp import grip_limit
 from jax_policy.table_shift import ShiftedChain
 from jax_policy.tables import Tables
-from jax_robot.grasp_logic import (GraspError, LowerPath, ManualCube, ResultCheck, SimTruthCube, TrackingMonitor,
+from jax_robot.grasp_logic import (CAL_CELLS, CAL_UP_M, Calibration, CarryJudge, GraspError, LowerPath, ManualCube, ResultCheck, SimTruthCube, TrackingMonitor,
                                    VisionCube, can_status_problem, check_start, cube_height_problem, doc_to_base, hand_up,
+                                   base_to_doc_vector, zero_lost,
                                    lower_arm_problem, lower_start_problem, table_dz)
 
 RESULT_TIMEOUT_S = 0.5
@@ -60,6 +64,7 @@ RESULT_TIMEOUT_S = 0.5
 PRESSURE_STALE_S = 0.5
 PRESSURE_LOST_S = 10.0
 PLAN_TIMEOUT_S = 10.0
+CAL_STILL_S, CAL_TIMEOUT_S = 1.0, 4.0     # the arm has stopped; /vision/hand_offset answers
 AK45_STALE_S = 0.5
 STATUS_WAIT_S = 2.0
 MISSING_LIMIT = 120              # 2 s without a cube measurement (raise, settle, push only; TODO #9)
@@ -67,6 +72,7 @@ MISSING_STAGES = ("raise", "settle", "push")
 FEEDBACK_EVERY = 6               # 10 Hz
 DEVICES = ("ak45", "finger", "servo")
 CUBE_SIZE_M = 0.05
+TABLE_Z_BASE = 0.740             # the trained table top in base_link
 
 
 def _level(x):
@@ -90,6 +96,14 @@ class _Run:
         self.results = ResultCheck()
         self.pending = {}              # (dev, sec, nanosec) -> (expected ids, monotonic sent)
         self.ticks = 0
+        self.record = True             # targets sent are the way back for "lower"
+        self.judge = None              # CarryJudge: no pads
+        self.cam = (0.0, 0.0)          # stamp of the last frame with the cube, when it was used
+        self.s = np.zeros(3)           # calibration: camera -> joints (document frame), x and y
+        self.segments = []             # calibrate: [(waypoints, cell name or None, dy)] still to walk
+        self.cell = None               # ... the one being walked / measured
+        self.still_t = self.ask = None
+        self.found = []                # ... (name, dy, offset or None, message)
         self.held = None               # jax_policy.place.Held, from the end of the lift
         self.waiting = False           # holding until the next pressure frame
         self.last = None               # last StepOutput
@@ -146,6 +160,7 @@ class RobotService(Node):
         self.status_t = None
         self.joint_q = {}              # name -> rad (AK45 measured, servos last sent)
         self.ak45_meas_t = None
+        self.cal = None                # Calibration
         self.held = None               # (Held, table dz, hand up): a finished grasp still holds the cube
         self.trail = []                # targets sent since the hanging pose (the way back for "lower")
         self.pressure = None           # (monotonic, adc01, force_n)
@@ -164,6 +179,10 @@ class RobotService(Node):
         self.pubs = {d: self.create_publisher(JointState, f"/{d}/command", rel) for d in DEVICES}
         self.marker_pub = self.create_publisher(Marker, "/robot/cube_marker", rel)
         self.arm_cli = self.create_client(Trigger, "/can/arm")
+        self.hand_cli = self.create_client(HandOffset, "/vision/hand_offset")
+        self.cal_pub = self.create_publisher(String, "/robot/calibration", QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self._set_cal(None, "보정 안 함")
         self.server = ActionServer(self, Grasp, "/robot/grasp", execute_callback=self._execute,
                                    goal_callback=self._on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT)
         self.create_timer(DT, self._tick)
@@ -174,6 +193,8 @@ class RobotService(Node):
         if msg.status:
             self.status = msg.status[0]
             self.status_t = time.monotonic()
+            if self.cal is not None and zero_lost(self._status_values()):
+                self._set_cal(None, "영점을 새로 잼: 보정을 다시")
             if not self._status_is("armed"):         # released or restarted: the arm is not where it was left
                 self.trail, self.held = [], None
 
@@ -213,6 +234,14 @@ class RobotService(Node):
             why = run.results.check(dev, r.accepted, list(r.sent_id), expect, r.reason)
         if why:
             run.finish("aborted", why)
+
+    def _q_start(self):
+        """Where the joints are, as a first target: AK45_2 hangs at its limit 0, and 0.1 deg of feedback below it made the
+        device node refuse the whole command (real robot 2026-11-30: the arm could not be lowered)."""
+        q = np.array([self.joint_q[j] for j in JOINTS])
+        lim = np.radians([self.table.by_joint(j).limit_deg for j in JOINTS[:4]])
+        q[:4] = np.clip(q[:4], lim[:, 0], lim[:, 1])
+        return q
 
     def _arm_limits(self):
         """(7, 2) rad: the chain's limits cut to what the arm's servos reach with their calibrated zeros (preset.json)."""
@@ -295,7 +324,8 @@ class RobotService(Node):
         if why:
             raise GraspError(why)
         run = _Run(goal_handle, None, None, g.cube_source)
-        run.q_sent = np.array([self.joint_q[j] for j in JOINTS])
+        run.record = False
+        run.q_sent = self._q_start()
         if g.cube_source == "place":
             run.path = LowerPath.along(await self._plan_place(g.dx_m, g.dy_m, run.q_sent), run.q_sent)
             self.get_logger().info(f"place: at ({g.dx_m:+.3f}, {g.dy_m:+.3f}) m from the reference")
@@ -305,26 +335,117 @@ class RobotService(Node):
         self.held = None
         return run
 
-    async def _plan_place(self, dx, dy, q_now):
-        """plan_place in a thread (about a second of IK): the executor goes on with /can/status, feedback, STOP."""
-        held, dz, up = self.held
-        lim, out = self._arm_limits(), {}
+    def _set_cal(self, cal, text):
+        self.cal = cal
+        self.cal_pub.publish(String(data=json.dumps({"done": cal is not None, "text": text})))
 
-        def work():
+    def _s(self, dy):
+        """The calibration at a place the camera sees (document frame): what to add, x and y."""
+        return np.zeros(3) if self.cal is None else self.cal.offset(dy) * [1.0, 1.0, 0.0]
+
+    def _raised(self, dy):
+        return 0.0 if self.cal is None else self.cal.raised(dy)
+
+    async def _in_thread(self, work):
+        """work() in a thread (about a second of IK): the executor goes on with /can/status, feedback, STOP."""
+        out = {}
+
+        def run():
             try:
-                trail, k = approach(self.tables, self.plan_kin, dx, dy, dz + up, lim)
-                out["plan"] = plan_place(self.plan_kin, trail, k, q_now, held, dx, dy, dz, lim)
+                out["r"] = work()
             except ChainError as e:
                 out["why"] = str(e)
             except Exception as e:
                 out["why"] = f"planning failed: {e!r}"
-        t = threading.Thread(target=work, daemon=True)
+        t = threading.Thread(target=run, daemon=True)
         t.start()
         if not await self._wait_until(lambda: not t.is_alive(), PLAN_TIMEOUT_S):
             raise GraspError(f"planning took more than {PLAN_TIMEOUT_S:g} s")
         if "why" in out:
             raise GraspError(out["why"])
-        return out["plan"]
+        return out["r"]
+
+    async def _start_calibrate(self, goal_handle):
+        g = goal_handle.request
+        dz = table_dz(g.table_d_m)
+        why = self._start_problem()
+        if why:
+            raise GraspError(why)
+        await self._wait_until(lambda: self._pressure_problem(PRESSURE_STALE_S) is None, PRESSURE_LOST_S)
+        why = self._pressure_problem(PRESSURE_STALE_S) or self._start_problem()
+        if why:
+            raise GraspError(why)
+        if not self.hand_cli.service_is_ready():
+            raise GraspError("no /vision/hand_offset (vision_node not running?)")
+        if self.vision.seen(self._now_s()):
+            raise GraspError("calibrate: take the cube off the table first")
+        lim = self._arm_limits()
+        trails = await self._in_thread(
+            lambda: [approach(self.tables, self.plan_kin, dx, dy, dz + CAL_UP_M, lim)[0] for _, dx, dy in CAL_CELLS])
+        run = _Run(goal_handle, None, None, "calibrate")
+        run.shift = (dz, 0.0)
+        run.q_sent = self._q_start()
+        # up to the first place, across to the others at the same height, down again from the last
+        names = [(n, dy) for n, _, dy in CAL_CELLS]
+        run.segments = [(list(trails[0]), *names[0])] + [([(t[-1], 0.6)], *n) for t, n in zip(trails[1:], names[1:])]
+        run.segments.append(([*reversed(trails[-1]), np.zeros(14)], None, 0.0))
+        self.trail, self.held = [np.zeros(14)], None
+        self._next_segment(run)
+        self.get_logger().info("calibrate: the hand goes to " + ", ".join(n for n, _ in names))
+        return run
+
+    def _next_segment(self, run):
+        points, name, dy = run.segments.pop(0)
+        run.cell = (name, dy)
+        run.record = name is not None            # on the way down the rest of the way is kept instead
+        run.path = LowerPath.along(points, run.q_sent)
+
+    def _calibrate_step(self, run, now):
+        """At the end of a segment: stand still, ask the camera, then the next one. True: nothing is sent this tick."""
+        name, dy = run.cell
+        if run.still_t is None:
+            run.still_t = now
+        if run.ask is None:
+            if now - run.still_t < CAL_STILL_S:
+                return True
+            run.ask = self.hand_cli.call_async(HandOffset.Request(
+                q14=[float(self.joint_q.get(j, 0.0)) for j in JOINTS], table_z=TABLE_Z_BASE + run.shift[0]))
+            run.still_t = now
+            return True
+        if not run.ask.done():
+            if now - run.still_t < CAL_TIMEOUT_S:
+                return True
+            self.hand_cli.remove_pending_request(run.ask)
+            run.found.append((name, dy, None, "no answer"))
+        else:
+            r = run.ask.result()
+            o = base_to_doc_vector((r.offset.x, r.offset.y, r.offset.z)) if r.success else None
+            run.found.append((name, dy, o, r.message))
+        self.get_logger().info(f"calibrate {name}: {run.found[-1][3]}")
+        run.ask = run.still_t = None
+        self._next_segment(run)
+        return True
+
+    def _calibrated(self, run):
+        ok = [(dy, o) for _, dy, o, _ in run.found if o is not None]
+        text = ", ".join(f"{n} {1000 * np.linalg.norm(o[:2]):.0f} mm" if o is not None else f"{n} 못 잼"
+                         for n, _, o, _ in run.found)
+        if not ok:
+            self._set_cal(None, "보정 실패: " + text)
+            return run.finish("failed", f"not calibrated: {run.found[-1][3] if run.found else 'nothing measured'}")
+        self._set_cal(Calibration(ok), "보정됨: " + text)
+        run.finish("done", "done: calibrated, " + text)
+
+    async def _plan_place(self, dx, dy, q_now):
+        """plan_place in a thread."""
+        held, dz, up = self.held
+        lim, s = self._arm_limits(), self._s(dy)     # the target is where the camera would see it
+        dx, dy = dx + s[0], dy + s[1]
+
+        def work():
+            trail, k = approach(self.tables, self.plan_kin, dx, dy, dz + up, lim)
+            return plan_place(self.plan_kin, trail, k, q_now, held, dx, dy, dz, lim)
+        return await self._in_thread(work)
 
     def _start_problem(self):
         why = self._bus_problem(start=True)
@@ -338,6 +459,8 @@ class RobotService(Node):
         g = goal_handle.request
         if g.cube_source in ("lower", "place"):
             return await self._start_lower(goal_handle)
+        if g.cube_source == "calibrate":
+            return await self._start_calibrate(goal_handle)
         dz, up = table_dz(g.table_d_m), hand_up(g.hand_up_m)
         end = time.monotonic() + STATUS_WAIT_S          # like init_service: the first /can/status (2 Hz) may
         while self.status is None and time.monotonic() < end:   # still be in DDS discovery
@@ -358,12 +481,17 @@ class RobotService(Node):
         elif g.cube_source == "manual":
             cube = ManualCube(g.dx_m, g.dy_m, g.yaw_deg, tables=self.tables, dz=dz)
         else:
-            raise GraspError(f"unknown cube_source {g.cube_source!r} (vision | sim_truth | manual | lower | place)")
+            raise GraspError(f"unknown cube_source {g.cube_source!r} (vision | sim_truth | manual | lower | place | calibrate)")
         pos, yaw = cube.start(self._now_s())
         why = cube_height_problem(pos[2], dz) if g.cube_source == "vision" else None
         if why:
             raise GraspError(why)
+        s = np.zeros(3)
+        if g.cube_source == "vision":            # where the camera sees it -> where the joints must go
+            dy = pos[1] - CUBE_REF_XY[1]
+            s, up = self._s(dy), up + self._raised(dy)
         try:
+            pos = pos + s
             chain = Chain(self.tables, self.kin, self.policy, pos - [0.0, 0.0, dz + up], yaw)
             if abs(dz + up) > 1e-4:
                 chain = ShiftedChain(chain, D_SPEC - dz - up, self._arm_limits())
@@ -374,7 +502,10 @@ class RobotService(Node):
         run = _Run(goal_handle, chain, cube, g.cube_source)
         run.yaw_deg = yaw
         self.trail, self.held = [np.zeros(14)], None
-        run.shift = (dz, up)
+        run.shift, run.s = (dz, up), s
+        if g.no_pressure and g.cube_source == "vision":
+            getattr(chain, "chain", chain).first_max = grip_limit(g.grip)
+        run.judge = CarryJudge() if g.no_pressure and g.cube_source == "vision" else None
         return run
 
     # ------------------------------------------------------------- action
@@ -403,7 +534,7 @@ class RobotService(Node):
                 return res
             self.run = run
             stage, message = await run.ended     # set once by finish(): tick, result callback or shutdown
-            if run.path is not None:
+            if run.path is not None and (stage == "done" or not run.record):
                 self.trail = [] if stage == "done" else run.path.rest()
             elif stage == "done" and run.held is not None:
                 self.held = (run.held, *run.shift)
@@ -472,7 +603,7 @@ class RobotService(Node):
         if waiting:                              # nothing sent: can_node resends the AK45 targets, servos keep theirs
             return
         if run.path is not None:
-            return self._lower_step(run)
+            return self._lower_step(run, now)
         _, adc, force = self.pressure
         if run.source == "manual":
             # the manual cube follows the sent targets, which advance one control step per tick: stamp it with
@@ -485,6 +616,16 @@ class RobotService(Node):
                                          chain_t=run.ticks * DT)
         else:
             stamp, pos = run.cube.sample(self._now_s(), force, None)
+        if pos is not None:
+            pos = np.asarray(pos, float) + run.s
+        if run.judge is not None and run.last is not None and run.last.stage in ("grasp", "return"):
+            carried, p = run.judge.step(now, pos, self.kin.fk(run.q_sent).tip_mid, self.vision.alive(self._now_s()))
+            if pos is not None:
+                run.cam = (stamp, now)
+            elif p is not None:                  # filled: stamped on from the last camera frame
+                stamp = run.cam[0] + now - run.cam[1]
+            pos = p
+            getattr(run.chain, "chain", run.chain).carried = carried
         out = run.chain.step(StepInput(stamp, pos, adc, force))
         if out.stage == "return" and run.held is None:      # lifted, the hand still turned as it gripped
             run.held = Held.at(self.kin, run.q_sent, run.chain.track.pos)
@@ -497,19 +638,26 @@ class RobotService(Node):
         if not self._send(run, out.q_cmd):
             return
         run.ticks += 1
-        self._marker(run.chain.track.pos, run.yaw_deg)
+        self._marker(None if run.chain.track.pos is None else run.chain.track.pos - run.s, run.yaw_deg)
         if run.ticks % FEEDBACK_EVERY == 1 or out.stage == "done":
             fb = Grasp.Feedback(stage=out.stage, t=float(out.t), missing_steps=int(out.missing_steps))
             run.goal_handle.publish_feedback(fb)
         if out.stage == "done":
             run.finish("done", f"done: cube held up at the L pose (rise {out.handover['cube_rise_m'] * 100:.1f} cm)")
 
-    def _lower_step(self, run):
+    def _lower_step(self, run, now):
+        if run.path.finished and run.segments:
+            self._calibrate_step(run, now)
+            return
         if not self._send(run, run.path.step()):
             return
         run.ticks += 1
         if run.ticks % FEEDBACK_EVERY == 1 or run.path.finished:
             run.goal_handle.publish_feedback(Grasp.Feedback(stage=run.source, t=float(run.ticks * DT), missing_steps=0))
+        if run.path.finished and run.segments:
+            return
+        if run.path.finished and run.source == "calibrate":
+            return self._calibrated(run)
         if run.path.finished:
             run.finish("done", ("done: the cube is placed, " if run.source == "place" else "done: ") + "the arm hangs again")
 
@@ -527,7 +675,7 @@ class RobotService(Node):
                 m.position = [float(q[i]) for i in self.dev_idx[d]]
                 self.pubs[d].publish(m)
             run.q_sent = np.asarray(q, float).copy()
-            if run.path is None:
+            if run.record:
                 self.trail.append(run.q_sent)
         return run.send_if_running(send)
 

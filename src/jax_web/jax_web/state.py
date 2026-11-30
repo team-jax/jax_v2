@@ -28,6 +28,8 @@ class StateModel:
         self.can_t, self.can_level, self.can_values = None, None, {}
         self.ak45_t, self.ak45_rad = None, [None] * 4
         self.pressure_t, self.pressure_n = None, [0.0] * 6
+        self.calibration = {"done": False, "text": ""}
+        self.info_t, self.info = None, None       # /vision/info
         self.stm_was_dead = False
         self.vision_t, self.cube = None, {"valid": False, "x": 0.0, "y": 0.0, "yaw": 0.0, "base": None}
         self.camera_t = None
@@ -59,6 +61,12 @@ class StateModel:
         if self.pressure_t is not None and now - self.pressure_t > STM_DEAD_S:
             self.stm_was_dead = True
         self.pressure_t, self.pressure_n = now, [float(v) for v in force_n]
+
+    def on_vision_info(self, d, now):
+        self.info_t, self.info = now, dict(d)
+
+    def on_calibration(self, c):
+        self.calibration = {"done": bool(c.get("done")), "text": str(c.get("text", ""))}
 
     def on_servo_init(self):
         """An /init that sent every servo to its start pose: the page's hand is the real one again."""
@@ -135,6 +143,8 @@ class StateModel:
                "was_lost": self.stm_was_dead or (self.pressure_t is not None and now - self.pressure_t > STM_DEAD_S)}
         return {
             "stm": stm,
+            "calibration": dict(self.calibration),
+            "vision_info": dict(self.info) if _fresh(self.info_t, now, 3.0) else None,
             "mode": "SIM" if _fresh(self.sim_t, now, SIM_FRESH_S) else "REAL",
             "can": {"level": "none" if self.can_level is None else LEVELS.get(self.can_level, "error"),
                     "armed": v.get("armed") == "true", "estop": v.get("estop") == "true",

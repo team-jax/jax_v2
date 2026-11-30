@@ -17,6 +17,14 @@ header { display:flex; align-items:center; gap:18px; position:relative; z-index:
 i.ok { background:var(--ok); } i.warn { background:var(--warn); } i.bad { background:var(--bad); }
 .estop { margin-left:auto; background:var(--bad); color:#fff; border:0; border-radius:12px; padding:14px 28px;
          font-size:17px; font-weight:800; letter-spacing:1px; cursor:pointer; touch-action:manipulation; }
+.stops { margin-left:auto; display:flex; gap:10px; align-items:stretch; }
+.stops .estop { margin-left:0; }
+.estop2 { background:var(--bad); color:#fff; border:0; border-radius:12px; padding:14px 20px; font:inherit; font-size:16px;
+          font-weight:800; cursor:pointer; touch-action:manipulation; }
+.estop2:disabled { background:var(--card); color:var(--off); cursor:default; }
+.grip { margin-left:auto; } .grip input { width:58px; font:inherit; background:#0f1113; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:2px 6px; }
+aside .opt { display:flex; align-items:center; gap:6px; }
+.cal { font-size:11px; color:var(--warn); } .cal:empty { display:none; } .cal.ok { color:var(--ok); }
 .estop:active { filter:brightness(.85); }
 .estop.down { animation:blink 1s steps(2, start) infinite; outline:3px solid var(--bad); outline-offset:4px; }
 @keyframes blink { 50% { outline-color:transparent; } }
@@ -25,7 +33,7 @@ i.ok { background:var(--ok); } i.warn { background:var(--warn); } i.bad { backgr
         background:var(--bad); color:#fff; font-weight:700; }
 body.lost #lost { display:block; }
 /* over the header, never in its flow: STOP must not move when it comes and goes */
-#stm { display:none; position:absolute; left:500px; right:170px; top:4px; bottom:4px; z-index:4; border-radius:10px; padding:0 10px;
+#stm { display:none; position:absolute; left:500px; right:345px; top:4px; bottom:4px; z-index:4; border-radius:10px; padding:0 10px;
        align-items:center; justify-content:center; text-align:center; font-weight:700; background:var(--bad); color:#fff; }
 #stm.warn { background:var(--warn); color:#1c1503; }
 body.stm:not(.lost) #stm { display:flex; } body.stm #hint { visibility:hidden; }
@@ -34,6 +42,14 @@ body.lost main, body.lost footer, body.lost .dot, body.lost .logo { opacity:.3; 
 body.lost header { padding-top:30px; }
 
 main { display:grid; grid-template-columns:1fr 1fr 280px; gap:12px; min-height:0; }
+.left { display:flex; flex-direction:column; gap:12px; min-height:0; min-width:0; }
+.left .cam { flex:1; }
+.info { display:grid; grid-template-columns:auto 1fr auto 1fr; gap:10px; }
+.info div { background:var(--card); border-radius:12px; padding:9px 12px; display:flex; justify-content:space-between; gap:10px; align-items:baseline;
+            font-size:14px; white-space:nowrap; min-width:0; }
+.info b { color:var(--dim); font-size:12px; font-weight:600; } .info em { font-style:normal; }
+.info .ok { color:var(--ok); } .info .bad { color:var(--bad); } .info .warn { color:var(--warn); }
+.tag[hidden] { display:none; }
 .view { background:#17191c; border-radius:14px; position:relative; overflow:hidden; min-height:0; }
 .cam img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
 .cam svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
@@ -73,7 +89,7 @@ button.b.busy { box-shadow:inset 0 0 0 2px var(--warn); }
 #place-open.on { box-shadow:inset 0 0 0 2px var(--blue); }
 .manual .reach { grid-column:1 / -1; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
 .manual .reach canvas { width:100%; height:auto; border-radius:4px; background:#0f1113; cursor:pointer; touch-action:manipulation; }
-.manual .reach .ends { display:flex; justify-content:space-between; }
+.manual .reach .ends { text-align:center; line-height:1; }
 #reach-ok.ok { color:var(--ok); } #reach-ok.bad { color:var(--bad); }
 .manual label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--dim); }
 .manual input { width:100%; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px;
@@ -151,7 +167,8 @@ body.ctlv main { display:none; } body.ctlv .ctl { display:grid; }
 @media (max-width: 899px) {
   body { height:auto; min-height:100%; overflow:auto; grid-template-rows:auto auto auto; }
   header { gap:12px; flex-wrap:wrap; }
-  #stm { left:0; right:120px; top:0; bottom:auto; height:40px; font-size:12px; }
+  .estop2 { padding:12px 10px; font-size:13px; }
+  #stm { left:0; right:250px; top:0; bottom:auto; height:40px; font-size:12px; }
   .estop { padding:12px 22px; }
   main { grid-template-columns:1fr; }
   .view { height:56vw; min-height:220px; }

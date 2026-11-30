@@ -15,12 +15,14 @@ import pinocchio as pin
 from jax_policy.chain import Chain, ChainError, StepInput
 from jax_policy.constants import CUBE_REF_XY, D_SPEC, DT, FINGER_IDS
 from jax_policy.curves import smoothstep
-from jax_policy.table_shift import ShiftedChain, pose_ik
+from jax_policy.table_shift import ROT_SIGMA_RAD, ShiftedChain, pose_ik
 
 CUBE_Z = 0.760              # cube centre on the trained table (document frame)
 OVER_M = 0.09               # the cube comes in this high over its place
 GAP_M = 0.002               # ... and is let go this far over the table
 LINE_STEP_M = 0.004
+FREE_ROT_RAD = 0.12         # over the target the hand need not stand straight: with the wrist nearly straight there, the last
+                            # degrees cost 65 deg of forearm and hand twist (real robot 2026-11-30: the cube slipped)
 LINE_ERROR_M = 0.006        # a waypoint's hand may be this far off
 SQUEEZE_JOINTS, SQUEEZE = (7, 8, 12), math.radians(2.0)        # a little tighter on the way (sim, 147 cubes: 144 instead of
                                                                 # 139 placed within 2 cm)
@@ -65,9 +67,10 @@ class _Arm:
         self.anchor = np.asarray(anchor14, float)[:7].copy()
         self.q7 = self.anchor.copy()
 
-    def at(self, base14, pos, R, what, slack=0.0):
+    def at(self, base14, pos, R, what, slack=0.0, free=0.0):
         q = np.asarray(base14, float).copy()
-        self.q7, err = pose_ik(self.kin, self.lim, q, pos, R, self.anchor, self.q7, iterations=30)
+        self.q7, err = pose_ik(self.kin, self.lim, q, pos, R, self.anchor, self.q7, iterations=30,
+                               rot_sigma=ROT_SIGMA_RAD + free * FREE_ROT_RAD, twist=self.anchor[[4, 6]])
         if err > LINE_ERROR_M + slack:
             raise ChainError(f"cannot place there: the hand is {1000 * err:.0f} mm short {what}")
         q[:7] = self.q7
@@ -95,7 +98,7 @@ def plan_place(kin, trail, settle, q_now, held, dx, dy, table_dz=0.0, limits7=No
     grip = q_now.copy()
     for i in SQUEEZE_JOINTS:
         grip[i] += SQUEEZE
-    line = [arm.at(grip, down + s * (over - down), R, "over the target", 0.02 * s) for s in _line(down, over)]
+    line = [arm.at(grip, down + s * (over - down), R, "over the target", 0.02 * s, s) for s in _line(down, over)]
     out.append((grip, OPEN))
     out.append((line[-1], CARRY))
     out += [(q, DOWN) for q in reversed(line[:-1])]

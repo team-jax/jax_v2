@@ -8,6 +8,10 @@
   <license>Proprietary</license>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>jax_interfaces</exec_depend>
+  <exec_depend>jax_policy</exec_depend>
+  <exec_depend>jax_description</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-trimesh-pip</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>realsense2_camera_msgs</exec_depend>
@@ -21,7 +25,6 @@
   <exec_depend>launch_ros</exec_depend>
   <test_depend>python3-pytest</test_depend>
   <test_depend>jax_sim</test_depend>
-  <test_depend>jax_description</test_depend>
   <test_depend>jax_common</test_depend>
   <export>
     <build_type>ament_python</build_type>

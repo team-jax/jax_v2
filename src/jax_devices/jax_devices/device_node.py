@@ -21,7 +21,7 @@ from sensor_msgs.msg import JointState
 from jax_common import preset
 from jax_common.joints import JointTable, default_table_path
 from jax_common.pressure import adc10_to_force_n, decode_pressure, reorder_pads
-from jax_devices.core import CommandError, DeviceCore
+from jax_devices.core import CommandError, DeviceCore, RAMP_HZ, ServoRamp
 from jax_interfaces.msg import Ak45Feedback, CommandResult, MotorCommand, Pressure, PressureRaw
 from jax_interfaces.srv import SetPreset
 
@@ -42,6 +42,10 @@ class DeviceNode(Node):
         self.seq = 0
         self.pending = OrderedDict()            # key -> (caller header, {motor id: joint rad}, sent time)
         self.last_sent = {}                     # servo: joint -> rad actually sent
+        self.ramp = ServoRamp() if kind == "servo" else None
+        self.sent_deg = {}                      # key -> {servo id: motor deg} on their way to can_node
+        if self.ramp is not None:
+            self.create_timer(1.0 / RAMP_HZ, self._walk)
         rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
 
         self.pub_can = self.create_publisher(MotorCommand, f"/can/{kind}/command", rel)
@@ -63,6 +67,8 @@ class DeviceNode(Node):
 
     # ------------------------------------------------------------- commands
     def _result(self, header, accepted, sent, reason):
+        if header is None:                          # a step of _walk: nobody asked
+            return
         r = CommandResult()
         r.header, r.target, r.accepted, r.sent_id, r.reason = header, self.dev, accepted, list(sent), reason
         self.pub_result.publish(r)
@@ -92,15 +98,34 @@ class DeviceNode(Node):
                 self.get_logger().warn(f"command rejected: {e}", throttle_duration_sec=2.0)
             self._result(msg.header, False, [], str(e))
             return
+        if self.ramp is not None:
+            now = time.monotonic()
+            motor = [self.ramp.step(i, d, now) for i, d in zip(ids, motor)]
+            return self._publish(msg.header, ids, motor, {i: self.core.joint_rad(i, d) for i, d in zip(ids, motor)})
+        self._publish(msg.header, ids, motor, {j.id: q for j in self.core.joints for n, q in zip(msg.name, msg.position) if n == j.joint})
+
+    def _walk(self):
+        """Servos still on their way to a far target: the next step (50 Hz)."""
+        if not self.ramp.goal or not self.core.has_preset:
+            return
+        now = time.monotonic()
+        ids = sorted(self.ramp.goal)
+        motor = [self.ramp.step(i, self.ramp.goal[i], now) for i in ids]
+        self._publish(None, ids, motor, {i: self.core.joint_rad(i, d) for i, d in zip(ids, motor)})
+
+    def _publish(self, header, ids, motor, by_id):
+        """header: the caller's, None for a step of _walk (nobody waits for its result)."""
         self.seq += 1
         key = f"{self.dev}:{self.seq}"
-        by_id = {j.id: q for j in self.core.joints for n, q in zip(msg.name, msg.position) if n == j.joint}
-        self.pending[key] = (msg.header, by_id, time.monotonic())
+        if self.ramp is not None:
+            self.sent_deg[key] = dict(zip(ids, motor))
+        self.pending[key] = (header, by_id, time.monotonic())
         while len(self.pending) > PENDING_MAX:
-            old_header, _, _ = self.pending.popitem(last=False)[1]
+            old, (old_header, _, _) = self.pending.popitem(last=False)
+            self.sent_deg.pop(old, None)
             self._result(old_header, False, [], "dropped: too many commands waiting for can_node")
         c = MotorCommand()
-        c.header.stamp, c.header.frame_id = msg.header.stamp, key
+        c.header.stamp, c.header.frame_id = self.get_clock().now().to_msg() if header is None else header.stamp, key
         c.id, c.angle_deg = ids, motor
         self.pub_can.publish(c)
 
@@ -108,6 +133,7 @@ class DeviceNode(Node):
         now = time.monotonic()
         for key in [k for k, (_, _, t) in self.pending.items() if now - t > RESULT_TIMEOUT_S]:
             header, _, _ = self.pending.pop(key)
+            self.sent_deg.pop(key, None)
             self._result(header, False, [], f"no result from can_node within {RESULT_TIMEOUT_S} s (is it running?)")
 
     def _on_can_result(self, r: CommandResult):
@@ -124,6 +150,10 @@ class DeviceNode(Node):
         header, sent_rad, _ = entry
         mine = [i for i in r.sent_id if i in sent_rad]
         self._result(header, r.accepted, mine, r.reason)
+        if self.ramp is not None:
+            now = time.monotonic()
+            for i, d in self.sent_deg.pop(r.header.frame_id, {}).items():
+                self.ramp.sent(i, d, now) if i in mine else self.ramp.refused(i)
         if self.core.kind == "servo" and mine:
             for i in mine:
                 j = next(j for j in self.core.joints if j.id == i)

@@ -105,3 +105,35 @@ class DeviceCore:
             pos.append(self.joint_rad(i, p))
             vel.append(j.sign * s / (POLE_PAIRS * GEAR) * 2 * math.pi / 60.0)
         return names, pos, vel
+
+
+SERVO_MAX_DEG_S = 75.0        # a servo is never told to go faster: Init, a typed angle, a lost frame used to be a jump
+SERVO_STEP_DEG = 0.3          # slack of one step (rounding to 0.1 deg)
+RAMP_HZ = 50.0
+
+
+class ServoRamp:
+    """Servo targets that are far away are walked to (motor degrees). Where a servo stands is the last angle that went out;
+    it survives an Init. The very first command of a servo goes out as it is: where it stands is not known."""
+
+    def __init__(self):
+        self.at, self.t, self.goal = {}, {}, {}
+
+    def step(self, i, deg, now):
+        """The angle to send now on the way to deg."""
+        if i not in self.at:
+            self.goal.pop(i, None)
+            return deg
+        most = SERVO_MAX_DEG_S * min(max(now - self.t[i], 1.0 / 60.0), 0.05) + SERVO_STEP_DEG
+        d = deg - self.at[i]
+        if abs(d) <= most:
+            self.goal.pop(i, None)
+            return deg
+        self.goal[i] = deg
+        return self.at[i] + (most if d > 0 else -most)
+
+    def sent(self, i, deg, now):
+        self.at[i], self.t[i] = deg, now
+
+    def refused(self, i):
+        self.goal.pop(i, None)

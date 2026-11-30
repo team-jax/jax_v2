@@ -23,6 +23,16 @@ RETURN_S = 2.5
 DONE_STILL_DEG, DONE_RISE_M, HOLD_STEPS = 0.05, 0.04, 30    # 0.5 s at 60 Hz
 
 
+GRIP_GENTLE = np.radians([10.0, 8.0, -28.0])      # with working pads the first joints hold at about 6, 5, -30 deg (sim)
+
+
+def grip_limit(strength: float) -> np.ndarray:
+    """How far the first joints may close without pads: 0 about where they touch, 1 all the way (the servos then push against
+    the cube with all they have for as long as it is held)."""
+    s = min(max(float(strength), 0.0), 1.0)
+    return GRIP_GENTLE + s * (FIRST_MAX - GRIP_GENTLE)
+
+
 def digit_forces(pads_n) -> np.ndarray:
     """(finger 1, finger 2, thumb) = first link + distal link pad."""
     p = np.asarray(pads_n, float)
@@ -33,6 +43,7 @@ class FingerClose:
     """README 7.5 force-controlled close; the policy sets the squeeze (a7, a9) and the distal curl (a8, a10)."""
 
     def __init__(self):
+        self.first_max = FIRST_MAX               # lower without working pads (grip_limit): nothing else stops the squeeze
         self.reset()
 
     def reset(self) -> None:
@@ -46,7 +57,7 @@ class FingerClose:
         want = np.array([sf / 2, sf / 2, st]) if on.all() else np.full(3, TOUCH_N)
         dmax = CLOSE_SPEED * DT
         step = np.where(on, np.clip(CLOSE_GAIN * (want - f), -dmax, dmax), dmax)
-        self.q[:3] = np.clip(self.q[:3] + step, OPEN_HAND[:3], FIRST_MAX)
+        self.q[:3] = np.clip(self.q[:3] + step, OPEN_HAND[:3], self.first_max)
         self.q[3:] = OPEN_HAND[3:] + math.radians(CURL_DEG) * np.clip(np.asarray(a, float)[[8, 8, 10]], 0.0, 1.0)
         return self.q.copy()
 
@@ -125,12 +136,14 @@ class DoneCheck:
         self.prev = None
         self.count = 0
 
-    def step(self, returned: bool, arm7_target, cube_rise_m: float, pads_n) -> bool:
+    def step(self, returned: bool, arm7_target, cube_rise_m: float, pads_n, grip=None) -> bool:
+        """grip: judged from outside (no working pads, jax_robot.grasp_logic.CarryJudge); None: by the pads."""
         q = np.asarray(arm7_target, float)
         still = self.prev is None or float(np.max(np.abs(q - self.prev))) < math.radians(DONE_STILL_DEG)
         self.prev = q.copy()
         f = digit_forces(pads_n)
-        grip = f[2] >= TOUCH_N and (f[0] >= TOUCH_N or f[1] >= TOUCH_N)
+        if grip is None:
+            grip = f[2] >= TOUCH_N and (f[0] >= TOUCH_N or f[1] >= TOUCH_N)
         ok = returned and still and grip and cube_rise_m >= DONE_RISE_M
         self.count = self.count + 1 if ok else 0
         return self.count >= HOLD_STEPS

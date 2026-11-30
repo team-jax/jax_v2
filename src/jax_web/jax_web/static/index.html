@@ -23,26 +23,29 @@
   <span class="hint" id="hint"></span>
   <div class="seg tabs" id="tabs"><span data-v="main" class="on">관제</span><span data-v="ctl">제어</span></div>
   <div id="stm"></div>
-  <button class="estop down" id="stop">STOP</button>
+  <div class="stops"><button class="estop2" id="lower">내리기</button><button class="estop2" id="release">힘 풀기</button><button class="estop down" id="stop">STOP</button></div>
 </header>
 
 <main>
-  <div class="view cam" id="cam">
-    <img id="video" alt="">
-    <svg id="overlay"></svg>
-    <div class="tag" id="cube-tag"></div>
+  <div class="left">
+    <div class="view cam" id="cam">
+      <img id="video" alt="">
+      <svg id="overlay"></svg>
+      <div class="tag" id="cube-tag" hidden></div>
+    </div>
+    <div class="info" id="info"></div>
   </div>
 
   <div class="view robot" id="view3d"></div>
 
   <aside>
     <div class="two sim-only"><button class="b" id="reset">리셋</button><button class="b" id="place-open">큐브 놓기</button></div>
-    <button class="b" id="init"><span>Init <small id="init-only"></small></span><em id="init-mark"></em></button>
+    <div class="two"><button class="b" id="init"><span>Init <small id="init-only"></small></span><em id="init-mark"></em></button><button class="b" id="calibrate"><span>보정</span><em id="cal-mark"></em></button></div>
+    <label class="opt"><input type="checkbox" id="skip-servos-main">팔에만 힘</label>
     <div class="two">
-      <label class="tab-h" title="어깨축(AK45 1번 중심)에서 책상 윗면까지"><small>어깨축~책상 (cm)</small><input id="table-cm" type="number" inputmode="decimal" step="0.1" min="42.25" max="51.25" value="47.25"></label>
-      <label class="tab-h" title="손가락이 책상에 박으면 늘리고, 큐브를 놓치면 줄입니다"><small>손 여유 (mm)</small><input id="hand-up" type="number" inputmode="decimal" step="1" min="0" max="10" value="3"></label>
+      <label class="tab-h" title="어깨축(AK45 1번 중심)에서 책상 윗면까지"><small>책상 cm</small><input id="table-cm" type="number" inputmode="decimal" step="0.1" min="42.25" max="51.25" value="47.25"></label>
+      <label class="tab-h" title="손가락이 책상에 박으면 늘리고, 큐브를 놓치면 줄입니다"><small>손 여유 mm</small><input id="hand-up" type="number" inputmode="decimal" step="1" min="0" max="10" value="3"></label>
     </div>
-    <button class="seen" id="table-seen" hidden></button>
     <div class="seg" id="source">
       <span data-v="vision" class="on">카메라</span><span data-v="sim_truth" class="sim-only">실제값</span><span data-v="manual">수동</span>
     </div>
@@ -50,14 +53,12 @@
       <label>dx<input id="dx" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>dy<input id="dy" type="number" inputmode="decimal" step="0.01" min="-0.3" max="0.3" value="0"></label>
       <label>yaw<input id="yaw" type="number" inputmode="decimal" step="1" min="-45" max="45" value="0"></label>
-      <div class="reach"><small id="reach-hint">칸을 누르세요 · 위 = 로봇에서 먼 쪽</small>
-        <canvas id="reach-map" width="620" height="364"></canvas>
-        <small class="ends"><span>로봇 왼쪽</span><b>▲ 로봇 (앞을 봄)</b><span>로봇 오른쪽 (팔)</span></small>
-        <span id="reach-ok">모델 학습 범위 (초록): dx −0.14…+0.04, dy −0.30…+0.30 m</span></div>
+      <div class="reach"><canvas id="reach-map" width="620" height="364"></canvas><small class="ends">▲</small></div>
     </div>
     <div class="two"><button class="b" id="target-open">놓을 곳</button><button class="b" id="put">놓기</button></div>
+    <label class="opt"><input type="checkbox" id="no-pressure">압력 없이 <span class="grip">쥐는 힘 <input id="grip" type="number" min="0" max="100" step="5" value="20">%</span></label>
     <button class="b go" id="grasp">잡기</button>
-    <div class="two"><button class="b x" id="cancel">취소</button><button class="b x" id="lower">내리기</button><button class="b x" id="release">힘 풀기</button></div>
+    <button class="b x" id="cancel">취소</button>
     <div class="stage" id="stage"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div class="now"><b id="stage-name"></b><span id="stage-t"></span></div>
     <div class="reply" id="reply"></div>

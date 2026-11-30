@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from jax_policy.constants import DT, JOINTS
-from jax_robot.grasp_logic import (LOWER_AK45_RAD_S, LOWER_SERVO_RAD_S, GraspError, LowerPath, ManualCube, SimTruthCube,
+from jax_robot.grasp_logic import (LOWER_AK45_RAD_S, LOWER_SERVO_RAD_S, Calibration, CarryJudge, GraspError, base_to_doc_vector, zero_lost, LowerPath, ManualCube, SimTruthCube,
                                    TrackingMonitor, VisionCube, base_to_doc, check_start, cube_height_problem, doc_to_base,
                                    fold45, hand_up, lower_arm_problem, lower_start_problem, table_dz, yaw_deg_from_quat_wxyz)
 
@@ -473,3 +473,48 @@ def test_a_plan_is_walked_in_its_own_order_at_its_own_speed_with_waits():
     while not again.finished:
         peak = max(peak, again.step()[7])
     assert peak == pytest.approx(b[7]) and np.allclose(again.q, 0.0)
+
+
+# ------------------------------------------------------------- carried, without pads
+def _judge(rises, seen):
+    """60 Hz steps: hand rise (m) and whether the camera sees the cube lying there."""
+    j, out = CarryJudge(), []
+    for k, (z, s) in enumerate(zip(rises, seen)):
+        out.append(j.step(k / 60, np.array([-0.3, 0.26, 0.76]) if s else None, [0.0, 0.0, 0.78 + z], True))
+    return out
+
+
+def test_carried_when_the_hand_is_up_and_the_cube_is_gone():
+    up = [0.0] * 60 + [0.001 * k for k in range(120)]
+    out = _judge(up, [True] * 90 + [False] * 90)
+    first = next(i for i, (c, _) in enumerate(out) if c)
+    assert first >= 89 + 60                                        # gone for a second, not a frame
+    c, pos = out[-1]
+    assert c and pos[2] > 0.76 + 0.05                              # rides up with the fingertips
+
+
+def test_not_carried_when_the_cube_still_lies_there_or_the_hand_is_low_or_the_camera_is_dead():
+    up = [0.0] * 60 + [0.001 * k for k in range(120)]
+    assert not any(c for c, _ in _judge(up, [True] * 180))         # missed: it lies in plain view
+    assert not any(c for c, _ in _judge([0.0] * 180, [True] * 60 + [False] * 120))      # hidden by the closing hand
+    j = CarryJudge()
+    j.step(0.0, [0, 0, 0.76], [0, 0, 0.78], True)
+    assert j.step(5.0, None, [0, 0, 0.9], False) == (False, None)
+
+
+def test_calibration_between_and_outside_the_cells_and_when_it_is_void():
+    c = Calibration([(0.0, [0.0, -0.03, 0.004]), (-0.2, [0.01, -0.01, -0.002])])
+    assert np.allclose(c.offset(-0.1), [0.005, -0.02, 0.001]) and np.allclose(c.offset(0.2), [0.0, -0.03, 0.004])
+    assert c.raised(0.0) == pytest.approx(0.004) and c.raised(-0.3) == 0.0
+    assert np.allclose(base_to_doc_vector([0.03, 0.005, 0.001]), [0.005, -0.03, 0.001])
+    ok = {f"ak45_{i}_hold": "None" for i in (1, 2, 3, 4)}
+    assert not zero_lost(ok) and not zero_lost(dict(ok, ak45_2_hold="Released"))
+    assert zero_lost(dict(ok, ak45_3_hold="NeedsRearm")) and zero_lost({})
+
+
+def test_carried_when_the_camera_sees_the_cube_in_the_air():
+    j = CarryJudge()
+    assert j.step(0.0, [0, 0, 0.76], [0, 0, 0.78], True)[0] is False
+    c, pos = j.step(0.1, [0, 0, 0.80], [0, 0, 0.82], True)
+    assert c and pos[2] == 0.80
+    assert j.step(0.2, [0, 0, 0.762], [0, 0, 0.9], True)[0] is False           # fell back: lies there

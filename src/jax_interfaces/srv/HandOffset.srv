@@ -1,0 +1,7 @@
+# vision_node: where the hand really is, by the depth image, against where the joint angles say (jax_vision.hand_offset).
+float64[] q14            # joint angles now (rad, Isaac order: AK45 measured, servos sent); the hand must be still
+float64 table_z          # table top in base_link (m); points under table_z + 3 cm are not the hand
+---
+bool success
+string message           # why not, or the fit
+geometry_msgs/Vector3 offset   # add to a point the camera sees to get it in the joints' frame (base_link, m)

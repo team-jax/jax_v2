@@ -1,16 +1,16 @@
 // JAX dashboard: one WebSocket (state in, commands out), the desk view overlay, buttons.
-import { cellRect, offsetToPixel, pickCell, placeCm } from './reachmap.js';
+import { cellRect, offsetToPixel, pickCell } from './reachmap.js';
 import { View3D } from './view3d.js';
-import { initCmd, initCtl, renderCtl, showCtl } from './ctl.js';
+import { confirmInit, initCmd, initCtl, renderCtl, showCtl } from './ctl.js';
 
 const $ = (id) => document.getElementById(id);
 const STAGES = ['raise', 'settle', 'push', 'grasp', 'return', 'done'];
 const PRESSURE_FULL_N = 3.0;            // bar height 100 %
 // can_node's per-motor Block (jax_can ak45_guard.hpp) -> footer status line
 const AK_BLOCK = {
-  None: ['정상 (armed)', 'ok'], NotArmed: ['Init 전', 'warn'], Released: ['힘 풀림 → Init', 'warn'], NeedsRearm: ['재부팅·끊김 → Init', 'warn'],
+  None: ['정상', 'ok'], NotArmed: ['Init 전', 'warn'], Released: ['힘 풀림', 'warn'], NeedsRearm: ['Init 필요', 'warn'],
   EStop: ['STOP', 'bad'], NoFeedback: ['피드백 없음', 'bad'], MotorError: ['모터 에러', 'bad'],
-  OverTemp: ['과열 (can_node 재시작)', 'bad'],
+  OverTemp: ['과열', 'bad'],
 };
 const LOST_AFTER_MS = 1500;             // no state for this long -> connection lost (server sends 15 Hz)
 const REPLY_MS = 4000;
@@ -71,14 +71,12 @@ $('reset').addEventListener('click', () => send({ cmd: 'reset' }));
 // the map has one job at a time: '' the manual grasp's cube | 'cube' put the simulator's cube there | 'target' where to
 // put the held cube down
 let mapFor = '', target = null;
-const HINT = { '': '칸을 누르세요', cube: '칸을 누르면 큐브를 거기에 놓습니다', target: '칸을 누르면 놓을 곳이 됩니다' };
 function setMap(v) {
   mapFor = v;
   $('place-open').classList.toggle('on', v === 'cube');
   $('target-open').classList.toggle('on', v === 'target');
   $('manual').hidden = !v && source !== 'manual';
   $('manual').classList.toggle('no-yaw', v === 'target');
-  $('reach-hint').textContent = HINT[v] + ' · 위 = 로봇에서 먼 쪽';
   if (v) checkReach();
 }
 function setTarget(t) {
@@ -104,7 +102,9 @@ function put() { if (target) send({ cmd: 'put', dx: target.dx, dy: target.dy });
 $('put').addEventListener('click', put);
 let thenPut = false;                      // "잡아서 놓기": the put follows a successful grasp
 for (const k of ['dx', 'dy', 'yaw']) $(k).addEventListener('change', place);
-$('init').addEventListener('click', () => send(initCmd()));      // skip_table: the control page's checkbox
+$('init').addEventListener('click', () => {      // the simulator asks nothing; skip_table: the control page's checkbox
+  if ((st && st.mode === 'SIM') || confirmInit()) send(initCmd());
+});
 
 // shoulder axis -> table top: sent with Init (checked against the camera) and with every grasp (the hand is moved)
 const TABLE_CM = 47.25, tableIn = $('table-cm');
@@ -120,22 +120,20 @@ tableIn.addEventListener('input', tableChanged);
 const upIn = $('hand-up');                // the hand this much higher over the table than the model puts it
 try { upIn.value = localStorage.getItem('jax_hand_up_mm') || upIn.value; } catch (e) { /* private mode */ }
 upIn.addEventListener('input', () => { try { localStorage.setItem('jax_hand_up_mm', upIn.value); } catch (e) { /* private mode */ } });
-function tableSeen(msg) {                 // what the camera measured: offered, never taken by itself
-  const m = /table(?: height: shoulder axis -> table| is at)? ([\d.]+) cm/.exec(msg || ''), b = $('table-seen');
-  if (!m) return;
-  b.hidden = Math.abs(parseFloat(m[1]) - parseFloat(tableIn.value)) < 0.05;
-  b.textContent = `카메라로는 ${m[1]} cm → 넣기`;
-  b.onclick = () => { tableIn.value = m[1]; b.hidden = true; tableChanged(); };
-}
 $('cancel').addEventListener('click', () => send({ cmd: 'cancel' }));
 $('lower').addEventListener('click', () => {
   if (confirm('팔이 올라온 길을 거꾸로 내려옵니다. 쥔 큐브는 집은 자리에 놓습니다.\n그 길에 손이나 물건이 없나요?')) send({ cmd: 'lower' });
 });
+$('calibrate').addEventListener('click', () => {
+  if (confirm('팔을 들어 세 곳에서 손 위치를 카메라로 재고 내려옵니다 (약 40초).\n책상에서 큐브와 물건을 치웠나요? 전원 스위치에 손을 두세요.')) send({ cmd: 'calibrate', table_cm: parseFloat($('table-cm').value) });
+});
+let noPressure = null;                    // until chosen: on for the real robot (its pads read 0), off in the simulator
+$('no-pressure').addEventListener('change', () => { noPressure = $('no-pressure').checked; });
 $('release').addEventListener('click', () => {
   if (confirm('팔을 손으로 받쳤나요? 힘이 풀려 떨어집니다.\n(손의 서보는 그대로 버팁니다)')) send({ cmd: 'release' });
 });
 $('grasp').addEventListener('click', () => {
-  const cmd = { cmd: 'grasp', source, table_cm: parseFloat($('table-cm').value), hand_up_mm: parseFloat($('hand-up').value) };
+  const cmd = { cmd: 'grasp', source, table_cm: parseFloat($('table-cm').value), hand_up_mm: parseFloat($('hand-up').value), no_pressure: $('no-pressure').checked, grip: parseFloat($('grip').value) };
   lastStage = '';
   if (source === 'manual') {
     for (const k of ['dx', 'dy', 'yaw']) cmd[k] = parseFloat($(k).value) || 0;
@@ -188,8 +186,6 @@ $('reach-map').addEventListener('click', (e) => {
   const cell = cellAt(e);
   if (!cell) return;
   if (!cell.valid) {
-    $('reach-ok').textContent = `그 칸(dx ${cell.dx}, dy ${cell.dy})은 모델 학습 범위 밖 — 초록 칸을 고르세요 (지금 선택은 그대로)`;
-    $('reach-ok').className = 'bad';
     return;
   }
   if (mapFor === 'target') { setTarget({ dx: cell.dx, dy: cell.dy }); setMap(''); return; }
@@ -203,9 +199,6 @@ async function checkReach() {
     const r = await (await fetch(`/reachable?dx=${dx}&dy=${dy}`)).json();
     if (seq !== reach.seq) return;
     reach.ok = r.ok;
-    const at = placeCm(dx, dy);
-    $('reach-ok').textContent = r.ok ? `dx ${dx}, dy ${dy} ✓ 큐브: 어깨 축에서 앞으로 ${at.forward.toFixed(1)} cm, 목 중심에서 로봇 오른쪽으로 ${at.right.toFixed(1)} cm` : `dx ${dx}, dy ${dy}: 범위 밖 — 잡기 거부됨 (dx −0.14…+0.04, dy −0.30…+0.30)`;
-    $('reach-ok').className = r.ok ? 'ok' : 'bad';
   } catch (e) { reach.ok = null; }
   drawReach();
 }
@@ -233,9 +226,8 @@ function setSource(v) {
 }
 
 function showReply(m) {
-  if (m.cmd === 'grasp_result') { busy.delete('grasp'); busy.delete('lower'); busy.delete('put'); if (thenPut && m.ok) { thenPut = false; setTimeout(put, 300); } else thenPut = false; }
+  if (m.cmd === 'grasp_result') { busy.delete('grasp'); busy.delete('lower'); busy.delete('put'); busy.delete('calibrate'); if (thenPut && m.ok) { thenPut = false; setTimeout(put, 300); } else thenPut = false; }
   else busy.delete(m.cmd);
-  if (m.cmd === 'init' || m.cmd === 'grasp_result') tableSeen(m.message);
   const el = $('reply');
   // a grasp result message already starts with its stage ("done: cube held up ...")
   el.textContent = m.cmd === 'grasp_result' ? (m.message || m.stage) : m.message ? `${m.cmd}: ${m.message}` : m.cmd;
@@ -255,14 +247,14 @@ function dot(el, cls) { el.querySelector('i').className = cls; }
 // the real robot's next step, in words (header): stack -> can0/can_node -> Init -> marker
 function nextStep(s) {
   const sk = s.host && s.host.stack, c0 = s.host && s.host.can0, can = s.can;
-  if (sk && sk.state === 'stopped') return ['스택 꺼짐 → 제어 탭: 스택 켜기', 'bad'];
-  if (c0 && (!c0.exists || !c0.up)) return ['can0 꺼짐 → 제어 탭: can0 올리기', 'bad'];
-  if ((sk && (sk.missing || []).includes('can_node')) || s.stale.can) return ['can_node 없음 → 제어 탭: 다시 켜기', 'bad'];
+  if (sk && sk.state === 'stopped') return ['스택 꺼짐', 'bad'];
+  if (c0 && (!c0.exists || !c0.up)) return ['can0 꺼짐', 'bad'];
+  if ((sk && (sk.missing || []).includes('can_node')) || s.stale.can) return ['can_node 없음', 'bad'];
   const fb = s.ctl_stale && !s.ctl_stale.fb ? s.ak45_fb || [] : [];
   const deaf = fb.filter((r) => r.age === null || r.cur === null).map((r) => r.id);
-  if (deaf.length) return [`AK45 ${deaf.join(', ')} 피드백 없음 → 모터 전원·CAN 선 확인 (Init 안 됨)`, 'bad'];
-  if (can.estop) return ['STOP 상태 → 내리기 또는 힘 풀기', 'bad'];
-  if (!can.armed) return ['Init 필요 (CAN 노랑 = AK45 arm 전)', ''];
+  if (deaf.length) return [`AK45 ${deaf.join(', ')} 피드백 없음`, 'bad'];
+  if (can.estop) return ['STOP', 'bad'];
+  if (!can.armed) return ['Init 필요', ''];
   if (!s.camera) return ['카메라 영상 없음', 'bad'];
   return ['준비됨', 'ok'];
 }
@@ -306,8 +298,18 @@ function render(s) {
   document.body.classList.toggle('stm', !!(stm.lost || stm.was_lost));
   strip.className = stm.lost ? '' : 'warn';
   strip.textContent = stm.lost ? 'STM 응답 없음 — 손은 화면과 다를 수 있습니다' + (stm.was_lost ? ' (STM 을 리셋하세요)' : '')
-    : stm.was_lost ? 'STM 이 다시 응답합니다 — 손이 움직일 수 있으니 치우고 Init (팔만 끄기)' : '';
-  const graspBusy = g.running || busy.has('grasp') || busy.has('lower') || busy.has('put');
+    : stm.was_lost ? 'STM 이 다시 응답합니다 — 손이 움직일 수 있으니 치우고 Init (팔에만 힘 끄기)' : '';
+  const graspBusy = g.running || busy.has('grasp') || busy.has('lower') || busy.has('put') || busy.has('calibrate');
+  if (noPressure === null) $('no-pressure').checked = real;
+  const cal = s.calibration || {};
+  $('cal-mark').textContent = cal.done ? '✓' : '';
+  $('cal-mark').className = 'ok';
+  $('calibrate').title = cal.text || '';
+  $('calibrate').disabled = graspBusy || s.stale.can || !can.armed || can.estop;
+  // 내리기 / 힘 풀기 beside STOP, always there: red after a STOP and whenever the arm stands up and nothing runs, else grey
+  const isUp = !s.stale.ak45 && s.ak45_deg.some((v) => v !== null && Math.abs(v) > 5);
+  const canLower = !s.stale.can && can.armed && (can.estop || (isUp && !graspBusy));
+  for (const id of ['lower', 'release']) $(id).disabled = !canLower;
   $('init').disabled = graspBusy || busy.has('init');
   $('reset').disabled = graspBusy || busy.has('reset');
   $('place-open').disabled = graspBusy;
@@ -315,9 +317,7 @@ function render(s) {
   $('put').disabled = graspBusy || !target || s.stale.can || !can.armed;
   $('grasp').disabled = graspBusy;
   $('cancel').disabled = !graspBusy;
-  $('lower').disabled = graspBusy || s.stale.can || !can.armed;
-  $('release').disabled = graspBusy || s.stale.can || !can.armed;
-  for (const id of ['init', 'reset', 'grasp', 'cancel', 'lower', 'release', 'put']) $(id).classList.toggle('busy', busy.has(id));
+  for (const id of ['init', 'reset', 'grasp', 'cancel', 'lower', 'release', 'put', 'calibrate']) $(id).classList.toggle('busy', busy.has(id));
 
   // stage bar: raise settle push grasp return done
   const segs = $('stage').children;
@@ -346,7 +346,7 @@ function render(s) {
     const parts = [`<b class="${cls}">${txt}</b>`];
     if (fb) {                                       // pos / cur are null without feedback (NaN from can_node)
       if (fb.err) parts.push(`<b class="bad">에러 ${fb.err}</b>`);
-      if (fb.age === null || fb.cur === null) parts.push('<b class="bad">피드백 없음 (AK45 전원·CAN 선)</b>');
+      if (fb.age === null || fb.cur === null) parts.push('<b class="bad">피드백 없음</b>');
       else {
         if (fb.age > 0.2) parts.push('<b class="bad">피드백 끊김</b>');
         parts.push(`<b class="${fb.temp >= 75 ? 'warn' : ''}">${fb.temp}°C</b>`, `${fb.cur.toFixed(2)} A`);
@@ -368,9 +368,29 @@ function render(s) {
   $('cube-tag').innerHTML = c.valid
     ? `<b>(${num(c.x, 3)}, ${num(c.y, 3)})</b> · ${num(c.yaw, 1)}° · <span style="color:var(--ok)">●</span>`
     : (s.camera ? '<span style="color:var(--dim)">●</span>' : '');
+  renderInfo(s);
   drawOverlay(s);
   view3d.update(s);
   if (s.host) renderCtl(s, busy);
+}
+
+// ------------------------------------------------------------------ under the picture: camera, cube, surroundings
+const inReach = (dx, dy) => {
+  const g = reach.grid;
+  if (!g) return null;
+  const near = (a, v) => a.reduce((b, x, i) => (Math.abs(x - v) < Math.abs(a[b] - v) ? i : b), 0);
+  return !!g.valid[near(g.gx, dx)][near(g.gy, dy)];
+};
+function renderInfo(s) {
+  const v = s.vision_info || {}, c = s.cube, has = (x) => x !== null && x !== undefined;
+  const tile = (k, t, cls = '') => `<div><b>${k}</b><em class="${cls}">${t}</em></div>`;
+  const entered = parseFloat($('table-cm').value), dx = c.x + 0.285, dy = c.y - 0.26;
+  const off = has(v.table_cm) && Number.isFinite(entered) && Math.abs(v.table_cm - entered) > 1;
+  const cal = s.calibration || {};
+  $('info').innerHTML = tile('카메라', s.camera && has(v.fps) ? `${v.fps.toFixed(0)} Hz` : '없음', !s.camera ? 'bad' : v.fps < 20 ? 'warn' : '')
+    + tile('큐브', c.valid ? `${num(100 * dx, 1)}, ${num(100 * dy, 1)} cm` : '안 보임', !c.valid || inReach(dx, dy) === false ? 'bad' : 'ok')
+    + tile('책상', has(v.table_cm) ? `${v.table_cm.toFixed(1)} cm` : '—', off ? 'bad' : '')
+    + tile('보정', cal.done ? cal.text.replace('보정됨: ', '').replace(/왼쪽 |가운데 |오른쪽 | mm/g, '').replace(/못 잼/g, '—').replace(/, /g, ' / ') + ' mm' : '안 함', cal.done ? 'ok' : 'warn');
 }
 
 // ------------------------------------------------------------------ overlay: cube top faces on the image

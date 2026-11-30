@@ -204,3 +204,16 @@ def test_init_services_connection_probe_is_not_shown_as_a_command(m):
     m.on_command_result("servo", False, [], "empty command", T0)
     m.on_command_result("servo", True, [9], "", T0)
     assert [r["sent"] for r in m.snapshot(T0)["results"]] == [[9]]
+
+
+def test_calibration_text_for_the_page(m):
+    assert m.snapshot(T0)["calibration"] == {"done": False, "text": ""}
+    m.on_calibration({"done": True, "text": "보정됨: 왼쪽 12 mm"})
+    assert m.snapshot(T0)["calibration"]["done"] is True
+
+
+def test_vision_info_goes_stale(m):
+    assert m.snapshot(T0)["vision_info"] is None
+    m.on_vision_info({"fps": 29.7, "table_cm": 46.2}, T0)
+    assert m.snapshot(T0 + 1)["vision_info"]["table_cm"] == 46.2
+    assert m.snapshot(T0 + 4)["vision_info"] is None

@@ -13,12 +13,15 @@ const title = (r) => (r.kind === 'ak45' ? `AK45 ${r.id}` : `${r.id}`);
 const nameOf = (r) => (r.kind === 'ak45' ? AK_NAMES[r.id] : SERVO_NAMES[r.id]) || r.name;
 
 let rows = [], send = null, getState = null, view = null, sel = null, typed = null;   // the selected row; its typed value
-const touched = { servos: false, table: false, camera: false };
+const touched = { table: false, camera: false };
 
 // Until the user sets them: on the real robot the arm only (a plain Init moves all ten servos at once), and no table
 // check while no camera image comes in (it would only fail).
 const on = (id) => !!($(id) && $(id).checked);
 export const initCmd = () => ({ cmd: 'init', skip_table: on('skip-table'), skip_servos: on('skip-servos'), table_cm: parseFloat($('table-cm').value) });
+
+export const confirmInit = () => confirm('팔을 늘어뜨린 자세인가요?\n' + (on('skip-servos') ? '팔에만 힘이 들어갑니다 (서보는 움직이지 않음).'
+  : '손의 서보 10개가 한꺼번에 움직입니다. 손을 치우세요.') + (on('skip-table') ? '\n(책상 높이 확인 건너뜀)' : ''));
 
 export function showCtl() {                 // the 3D view is made the first time the page is shown
   if (!view) view = new View3D($('view3d-ctl'), { ghost: true });
@@ -38,15 +41,15 @@ export async function initCtl(sendFn, stateFn) {
   const camera = () => on('stack-camera');
   $('can-up').addEventListener('click', () => send({ cmd: 'can_up' }));
   $('stack-camera').addEventListener('change', () => { touched.camera = true; });
-  $('skip-servos').addEventListener('change', () => { touched.servos = true; });
+  // the same choice on both pages; off: Init powers the fingers and the wrist too (a grasp needs them)
+  for (const [a, b] of [['skip-servos', 'skip-servos-main'], ['skip-servos-main', 'skip-servos']]) $(a).addEventListener('change', () => { $(b).checked = $(a).checked; });
   $('skip-table').addEventListener('change', () => { touched.table = true; });
   const warn = '스택을 끄면 팔이 떨어집니다. 팔을 받쳤나요?';
   $('stack-start').addEventListener('click', () => send({ cmd: 'stack_start', camera: camera() }));
   $('stack-stop').addEventListener('click', () => { if (confirm(warn)) send({ cmd: 'stack_stop' }); });
   $('stack-restart').addEventListener('click', () => { if (confirm(warn)) send({ cmd: 'stack_restart', camera: camera() }); });
   $('init2').addEventListener('click', () => {
-    if (confirm('팔을 늘어뜨린 자세인가요?\n' + (on('skip-servos') ? '팔에만 힘이 들어갑니다 (서보는 움직이지 않음).' : '서보 10개가 한꺼번에 움직입니다. 손을 치우세요.')
-      + (on('skip-table') ? '\n(책상 높이 확인 건너뜀)' : ''))) send(initCmd());
+    if (confirmInit()) send(initCmd());
   });
   $('zero-here').addEventListener('click', () => {
     if (confirm('지금 자세를 모든 서보의 0°로 저장합니다. 움직이지 않습니다.')) send({ cmd: 'zero_here' });
@@ -114,7 +117,6 @@ function dot(el, cls) { el.querySelector('i').className = cls; }
 
 export function renderCtl(s, busy) {
   const real = s.mode === 'REAL', h = s.host || {}, c0 = h.can0, sk = h.stack;
-  if (!touched.servos) $('skip-servos').checked = real;
   if (!touched.table) $('skip-table').checked = real && !s.camera;
   // --- can0 and the stack (real robot only); a button only while there is something to press
   $('conn').hidden = !real;

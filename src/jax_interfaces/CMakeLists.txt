@@ -17,6 +17,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/Init.srv"
   "srv/SimReset.srv"
   "srv/SimFault.srv"
+  "srv/HandOffset.srv"
   "action/Grasp.action"
   DEPENDENCIES std_msgs geometry_msgs action_msgs
 )
