@@ -29,29 +29,67 @@ MAX_STEP_RAD = 0.15
 TRUST_RAD = 0.02                     # an offset changes at most this much per control step: follow, never jump
 
 
+def _residual(kin, q, pd, Rd, anchor):
+    f = kin.fk(q)
+    return np.concatenate(((pd - f.hand_pos) / POS_SIGMA_M, pin.log3(Rd @ f.hand_R.T) / ROT_SIGMA_RAD,
+                           (anchor - q[:7]) / ANCHOR_SIGMA_RAD))
+
+
+def _jacobian(kin, q):
+    J = pin.computeFrameJacobian(kin.model, kin.data, kin._q(q), kin.hand_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+    J = J[:, [kin.v_idx[j] for j in range(7)]]
+    return np.vstack((kin.base_R @ J[:3] / POS_SIGMA_M, kin.base_R @ J[3:] / ROT_SIGMA_RAD,
+                      np.eye(7) / ANCHOR_SIGMA_RAD))
+
+
+def pose_ik(kin, limits7, q14, pd, Rd, anchor7, seed7, iterations=ITERATIONS):
+    """(q7, hand position error m): the arm joints that bring the hand of q14 to pd, Rd. Least squares anchored at anchor7:
+    among the arm's solutions (7 joints, 6 conditions, and the forearm / hand twists that turn about nearly the same axis
+    when the wrist is straight) the one nearest to it, so nothing flips. The elbow never bends backward."""
+    anchor = np.asarray(anchor7, float)
+    lim = np.array(limits7, float)
+    lim[3, 0] = max(lim[3, 0], min(0.0, anchor[3]))
+    q = np.asarray(q14, float).copy()
+    q[:7] = np.clip(seed7, lim[:, 0], lim[:, 1])
+    lam = 1e-3
+    r = _residual(kin, q, pd, Rd, anchor)
+    for _ in range(iterations):
+        J = _jacobian(kin, q)
+        free = np.ones(7, bool)
+        for _ in range(7):                                   # joints that push against their limit stay there
+            Jf = J[:, free]
+            A = Jf.T @ Jf
+            d = np.zeros(7)
+            d[free] = np.linalg.solve(A + lam * np.diag(np.diag(A)), Jf.T @ r)
+            stuck = free & (((q[:7] <= lim[:, 0] + 1e-9) & (d < 0)) | ((q[:7] >= lim[:, 1] - 1e-9) & (d > 0)))
+            if not stuck.any():
+                break
+            free &= ~stuck
+            if not free.any():
+                break
+        m = float(np.max(np.abs(d)))
+        if m < 1e-7:
+            break
+        if m > MAX_STEP_RAD:
+            d *= MAX_STEP_RAD / m
+        q2 = q.copy()
+        q2[:7] = np.clip(q[:7] + d, lim[:, 0], lim[:, 1])
+        r2 = _residual(kin, q2, pd, Rd, anchor)
+        if r2 @ r2 < r @ r:
+            q, r, lam = q2, r2, max(lam * 0.3, 1e-6)
+        else:
+            lam = min(lam * 5.0, 1e3)
+    return q[:7].copy(), float(np.linalg.norm(pd - kin.fk(q).hand_pos))
+
+
 class HandShift:
-    """q7 of the arm whose hand is dz (m) over the hand of q14, same orientation. Least squares anchored at q14: among
-    the arm's solutions (7 joints, 6 conditions, and the forearm / hand twists that turn about nearly the same axis when
-    the wrist is straight) always the one nearest to the chain's own joints, so nothing flips."""
+    """q7 of the arm whose hand is dz (m) over the hand of q14, same orientation (pose_ik anchored at q14)."""
 
     def __init__(self, kin, limits7=None):
         self.kin = kin
         self.lim = np.asarray(LIMITS_V3_RAD[:7] if limits7 is None else limits7, float)
-        self.cols = [kin.v_idx[j] for j in range(7)]
         self.offset = np.zeros(7)
         self.error_m = 0.0
-
-    def _residual(self, q, pd, Rd, anchor):
-        f = self.kin.fk(q)
-        return np.concatenate(((pd - f.hand_pos) / POS_SIGMA_M, pin.log3(Rd @ f.hand_R.T) / ROT_SIGMA_RAD,
-                               (anchor - q[:7]) / ANCHOR_SIGMA_RAD))
-
-    def _jacobian(self, q):
-        k = self.kin
-        J = pin.computeFrameJacobian(k.model, k.data, k._q(q), k.hand_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
-        J = J[:, self.cols]
-        return np.vstack((k.base_R @ J[:3] / POS_SIGMA_M, k.base_R @ J[3:] / ROT_SIGMA_RAD,
-                          np.eye(7) / ANCHOR_SIGMA_RAD))
 
     def solve(self, q14, dz: float, trust=TRUST_RAD) -> np.ndarray:
         q14 = np.asarray(q14, float)
@@ -62,41 +100,11 @@ class HandShift:
             return anchor + self.offset
         f = self.kin.fk(q14)
         pd, Rd = f.hand_pos + [0.0, 0.0, dz], f.hand_R
-        q = q14.copy()
-        lim = self.lim.copy()
-        lim[3, 0] = max(lim[3, 0], min(0.0, anchor[3]))          # the elbow never bends backward
-        q[:7] = np.clip(anchor + self.offset, lim[:, 0], lim[:, 1])
-        lam = 1e-3
-        r = self._residual(q, pd, Rd, anchor)
-        for _ in range(ITERATIONS):
-            J = self._jacobian(q)
-            free = np.ones(7, bool)
-            for _ in range(7):                                   # joints that push against their limit stay there
-                Jf = J[:, free]
-                A = Jf.T @ Jf
-                d = np.zeros(7)
-                d[free] = np.linalg.solve(A + lam * np.diag(np.diag(A)), Jf.T @ r)
-                stuck = free & (((q[:7] <= lim[:, 0] + 1e-9) & (d < 0)) | ((q[:7] >= lim[:, 1] - 1e-9) & (d > 0)))
-                if not stuck.any():
-                    break
-                free &= ~stuck
-                if not free.any():
-                    break
-            m = float(np.max(np.abs(d)))
-            if m < 1e-7:
-                break
-            if m > MAX_STEP_RAD:
-                d *= MAX_STEP_RAD / m
-            q2 = q.copy()
-            q2[:7] = np.clip(q[:7] + d, lim[:, 0], lim[:, 1])
-            r2 = self._residual(q2, pd, Rd, anchor)
-            if r2 @ r2 < r @ r:
-                q, r, lam = q2, r2, max(lam * 0.3, 1e-6)
-            else:
-                lam = min(lam * 5.0, 1e3)
-        off = q[:7] - anchor
+        q7, _ = pose_ik(self.kin, self.lim, q14, pd, Rd, anchor, anchor + self.offset)
+        off = q7 - anchor
         self.offset = off if trust is None else self.offset + np.clip(off - self.offset, -trust, trust)
-        q[:7] = np.clip(anchor + self.offset, lim[:, 0], lim[:, 1])
+        q = q14.copy()
+        q[:7] = np.clip(anchor + self.offset, self.lim[:, 0], self.lim[:, 1])
         self.error_m = float(np.linalg.norm(pd - self.kin.fk(q).hand_pos))
         return q[:7].copy()
 

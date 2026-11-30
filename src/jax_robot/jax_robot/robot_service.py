@@ -47,6 +47,7 @@ from jax_policy.constants import DT, D_SPEC, JOINTS, LIMITS_V3_RAD
 from jax_policy.kinematics import Kinematics
 from jax_policy.paths import default_deploy_dir, default_urdf
 from jax_policy.policy import OnnxPolicy
+from jax_policy.place import Held, approach, plan_place
 from jax_policy.table_shift import ShiftedChain
 from jax_policy.tables import Tables
 from jax_robot.grasp_logic import (GraspError, LowerPath, ManualCube, ResultCheck, SimTruthCube, TrackingMonitor,
@@ -58,6 +59,7 @@ RESULT_TIMEOUT_S = 0.5
 # 그 자리에서 기다렸다가(아무것도 보내지 않음) 다음 프레임부터 이어서 한다. LOST 를 넘기면 중단.
 PRESSURE_STALE_S = 0.5
 PRESSURE_LOST_S = 10.0
+PLAN_TIMEOUT_S = 10.0
 AK45_STALE_S = 0.5
 STATUS_WAIT_S = 2.0
 MISSING_LIMIT = 120              # 2 s without a cube measurement (raise, settle, push only; TODO #9)
@@ -88,6 +90,7 @@ class _Run:
         self.results = ResultCheck()
         self.pending = {}              # (dev, sec, nanosec) -> (expected ids, monotonic sent)
         self.ticks = 0
+        self.held = None               # jax_policy.place.Held, from the end of the lift
         self.waiting = False           # holding until the next pressure frame
         self.last = None               # last StepOutput
         self.q_sent = np.zeros(14)
@@ -135,6 +138,7 @@ class RobotService(Node):
         urdf = self.declare_parameter("urdf", "").value or default_urdf()
         self.tables = Tables.load(deploy)
         self.kin = Kinematics(urdf)
+        self.plan_kin = Kinematics(urdf)         # for planning in a thread: pinocchio data is not shared
         self.policy = OnnxPolicy(f"{deploy}/grasp_lift_25550.onnx")
 
         rel = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
@@ -142,6 +146,7 @@ class RobotService(Node):
         self.status_t = None
         self.joint_q = {}              # name -> rad (AK45 measured, servos last sent)
         self.ak45_meas_t = None
+        self.held = None               # (Held, table dz, hand up): a finished grasp still holds the cube
         self.trail = []                # targets sent since the hanging pose (the way back for "lower")
         self.pressure = None           # (monotonic, adc01, force_n)
         self.vision = VisionCube()
@@ -170,7 +175,7 @@ class RobotService(Node):
             self.status = msg.status[0]
             self.status_t = time.monotonic()
             if not self._status_is("armed"):         # released or restarted: the arm is not where it was left
-                self.trail = []
+                self.trail, self.held = [], None
 
     def _on_state(self, dev, msg):
         for n, p in zip(msg.name, msg.position):
@@ -264,7 +269,13 @@ class RobotService(Node):
 
     async def _start_lower(self, goal_handle):
         """Lower the arm the way it came up. Nothing is sent, and a STOP is not cleared, before every check passes."""
+        g = goal_handle.request
         await self._wait_until(lambda: self.status is not None, STATUS_WAIT_S)
+        if g.cube_source == "place":
+            if self.held is None:
+                raise GraspError("nothing held: grasp first (a finished grasp, not lowered or released since)")
+            if not self.tables.reachable(g.dx_m, g.dy_m):
+                raise GraspError(f"place: ({g.dx_m:+.3f}, {g.dy_m:+.3f}) m is out of reach")
         why = lower_start_problem(dict(self.joint_q), self.trail) or lower_arm_problem(self._status_values())
         if why:
             raise GraspError(why)
@@ -283,11 +294,37 @@ class RobotService(Node):
         why = self._bus_problem(start=True) or lower_start_problem(dict(self.joint_q), self.trail)
         if why:
             raise GraspError(why)
-        run = _Run(goal_handle, None, None, "lower")
+        run = _Run(goal_handle, None, None, g.cube_source)
         run.q_sent = np.array([self.joint_q[j] for j in JOINTS])
-        run.path = LowerPath(self.trail, run.q_sent)
-        self.get_logger().info(f"lower: {len(self.trail)} recorded targets back to the hanging pose")
+        if g.cube_source == "place":
+            run.path = LowerPath.along(await self._plan_place(g.dx_m, g.dy_m, run.q_sent), run.q_sent)
+            self.get_logger().info(f"place: at ({g.dx_m:+.3f}, {g.dy_m:+.3f}) m from the reference")
+        else:
+            run.path = LowerPath(self.trail, run.q_sent)
+            self.get_logger().info(f"lower: {len(self.trail)} recorded targets back to the hanging pose")
+        self.held = None
         return run
+
+    async def _plan_place(self, dx, dy, q_now):
+        """plan_place in a thread (about a second of IK): the executor goes on with /can/status, feedback, STOP."""
+        held, dz, up = self.held
+        lim, out = self._arm_limits(), {}
+
+        def work():
+            try:
+                trail, k = approach(self.tables, self.plan_kin, dx, dy, dz + up, lim)
+                out["plan"] = plan_place(self.plan_kin, trail, k, q_now, held, dx, dy, dz, lim)
+            except ChainError as e:
+                out["why"] = str(e)
+            except Exception as e:
+                out["why"] = f"planning failed: {e!r}"
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        if not await self._wait_until(lambda: not t.is_alive(), PLAN_TIMEOUT_S):
+            raise GraspError(f"planning took more than {PLAN_TIMEOUT_S:g} s")
+        if "why" in out:
+            raise GraspError(out["why"])
+        return out["plan"]
 
     def _start_problem(self):
         why = self._bus_problem(start=True)
@@ -299,7 +336,7 @@ class RobotService(Node):
 
     async def _start(self, goal_handle):
         g = goal_handle.request
-        if g.cube_source == "lower":
+        if g.cube_source in ("lower", "place"):
             return await self._start_lower(goal_handle)
         dz, up = table_dz(g.table_d_m), hand_up(g.hand_up_m)
         end = time.monotonic() + STATUS_WAIT_S          # like init_service: the first /can/status (2 Hz) may
@@ -321,7 +358,7 @@ class RobotService(Node):
         elif g.cube_source == "manual":
             cube = ManualCube(g.dx_m, g.dy_m, g.yaw_deg, tables=self.tables, dz=dz)
         else:
-            raise GraspError(f"unknown cube_source {g.cube_source!r} (vision | sim_truth | manual | lower)")
+            raise GraspError(f"unknown cube_source {g.cube_source!r} (vision | sim_truth | manual | lower | place)")
         pos, yaw = cube.start(self._now_s())
         why = cube_height_problem(pos[2], dz) if g.cube_source == "vision" else None
         if why:
@@ -336,7 +373,8 @@ class RobotService(Node):
                                f"yaw {yaw:+.1f} deg, table {100 * (D_SPEC - dz):.2f} cm, hand up {1000 * up:.0f} mm")
         run = _Run(goal_handle, chain, cube, g.cube_source)
         run.yaw_deg = yaw
-        self.trail = [np.zeros(14)]
+        self.trail, self.held = [np.zeros(14)], None
+        run.shift = (dz, up)
         return run
 
     # ------------------------------------------------------------- action
@@ -367,6 +405,8 @@ class RobotService(Node):
             stage, message = await run.ended     # set once by finish(): tick, result callback or shutdown
             if run.path is not None:
                 self.trail = [] if stage == "done" else run.path.rest()
+            elif stage == "done" and run.held is not None:
+                self.held = (run.held, *run.shift)
             res.stage, res.message = stage, message
             res.success = stage == "done"
             if run.last is not None and run.last.handover is not None:
@@ -446,6 +486,8 @@ class RobotService(Node):
         else:
             stamp, pos = run.cube.sample(self._now_s(), force, None)
         out = run.chain.step(StepInput(stamp, pos, adc, force))
+        if out.stage == "return" and run.held is None:      # lifted, the hand still turned as it gripped
+            run.held = Held.at(self.kin, run.q_sent, run.chain.track.pos)
         run.last = out
         if out.stage in MISSING_STAGES and out.missing_steps > MISSING_LIMIT:
             return run.finish("aborted", f"cube not seen for {out.missing_steps} steps "
@@ -467,9 +509,9 @@ class RobotService(Node):
             return
         run.ticks += 1
         if run.ticks % FEEDBACK_EVERY == 1 or run.path.finished:
-            run.goal_handle.publish_feedback(Grasp.Feedback(stage="lower", t=float(run.ticks * DT), missing_steps=0))
+            run.goal_handle.publish_feedback(Grasp.Feedback(stage=run.source, t=float(run.ticks * DT), missing_steps=0))
         if run.path.finished:
-            run.finish("done", "done: the arm hangs again")
+            run.finish("done", ("done: the cube is placed, " if run.source == "place" else "done: ") + "the arm hangs again")
 
     def _send(self, run, q):
         """Publish the three commands unless the run has ended (checked under the run lock, final review #1)."""

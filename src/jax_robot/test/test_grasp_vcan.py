@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+import numpy as np
 import pytest
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -291,6 +292,29 @@ def test_lower_without_a_run_is_refused(stack, ros):
     init(ros)
     res, fb = grasp(ros, "lower")
     assert not res.success and res.stage == "aborted" and fb == [] and "nothing to lower" in res.message
+
+
+# ------------------------------------------------------------------ put down somewhere else (jax_policy.place)
+def cube_xy(ros):
+    p = ros.msgs["cube"][-1].pose.position
+    return np.array([p.x, p.y])
+
+
+def test_place_puts_the_cube_on_the_chosen_cell(stack, ros):
+    assert ros.call(SimReset, "/sim/reset", SimReset.Request(random_cube=False, x=-0.345, y=0.26, yaw_deg=0.0, seed=-1)).success
+    time.sleep(3.5)
+    init(ros)
+    res, _ = grasp(ros, "place", dx=-0.06, dy=0.06)
+    assert not res.success and "nothing held" in res.message, res.message
+    assert grasp(ros, "sim_truth")[0].stage == "done"
+    res, _ = grasp(ros, "place", dx=0.2, dy=0.0)
+    assert not res.success and "out of reach" in res.message, res.message         # still held, nothing moved
+    res, fb = grasp(ros, "place", dx=-0.02, dy=0.06)
+    assert res.success and stages(fb) == ["place"], res.message
+    time.sleep(1.0)
+    assert np.linalg.norm(cube_xy(ros) - [-0.305, 0.32]) < 0.02, cube_xy(ros)
+    assert abs(ros.cube_z() - CUBE_Z) < 0.005 and hanging(ros)
+    assert grasp(ros, "sim_truth")[0].stage == "done"                             # and it can be picked up again there
 
 
 # ------------------------------------------------------------------ another table height (jax_policy.table_shift)

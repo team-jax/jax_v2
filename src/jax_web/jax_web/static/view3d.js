@@ -167,6 +167,17 @@ export class View3D {
     this.draw();
   }
 
+  setTarget(p) {                             // where the cube will be put: an orange wire cube (base_link), null = none
+    if (!this.target) {
+      const g = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+      this.target = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xff9f0a }));
+      this.scene.add(this.target);
+    }
+    this.target.visible = !!p;
+    if (p) { this.target.position.set(...p); this.target.scale.setScalar(2 * (this.cubeHalf || 0.025)); }
+    this.draw();
+  }
+
   setTable(dz) {                             // the drawn table at the entered height
     this.tableDz = dz;
     if (this.table) { this.table.position.z = this.tableZ + dz; this.draw(); }

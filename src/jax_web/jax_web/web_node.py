@@ -481,7 +481,7 @@ class WebNode(Node):
                         yaw_deg=d.args["yaw"], keep_robot=True), REPLY_S["reset"])
                 elif d.action == "release":
                     ok, msg = await self._call(self.release, Trigger.Request(), REPLY_S["stop"])
-                elif d.action in ("grasp", "lower"):
+                elif d.action in ("grasp", "lower", "put"):
                     ok, msg = await self._grasp(client_id, d.args)
                     if not ok:
                         self.gate.grasp_ended()

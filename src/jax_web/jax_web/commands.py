@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from jax_policy.table_shift import D_MAX_M, D_MIN_M
 
 ALLOWED = ("stop", "reset", "init", "grasp", "cancel", "can_up", "stack_start", "stack_stop", "stack_restart", "joint",
-           "zero_here", "lower", "release", "place")
+           "zero_here", "lower", "release", "place", "put")
 CONTROL = ("can_up", "stack_start", "stack_stop", "stack_restart")
 STARTS = ("stack_start", "stack_restart")      # optional "camera": true/false (absent: web_node's stack_camera)
 FINGER_SERVO_IDS = range(0, 6)       # finger_node: servo 0-5; servo_node: 6-9 (jax_devices.device_node)
@@ -94,6 +94,12 @@ class CommandGate:
                                                                       ("yaw", MANUAL_YAW_MAX_DEG))}
             bad = [k for k, v in args.items() if v is None]
             return Decision(False, "place", {}, f"{bad[0]}: bad number") if bad else Decision(True, "place", args)
+        if name == "put":                          # the held cube to the reference + (dx, dy): a run like a grasp
+            xy = [_number(cmd.get(k), MANUAL_XY_MAX_M) for k in ("dx", "dy")]
+            if None in xy:
+                return Decision(False, "put", {}, "put: dx and dy, numbers within +-0.3")
+            self.grasp_client, self.cancel_sent = client_id, False
+            return Decision(True, "put", {"source": "place", "dx": xy[0], "dy": xy[1], "yaw": 0.0})
         if name == "release":
             return Decision(True, "release")
         if name == "lower":                        # a run like a grasp: cancel, STOP and a closed page stop it

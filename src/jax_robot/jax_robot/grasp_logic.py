@@ -303,14 +303,27 @@ LOWER_START_MAX_RAD = math.radians(15.0)
 _LOWER_RATE = np.array([LOWER_AK45_RAD_S] * 4 + [LOWER_SERVO_RAD_S] * 10)      # JOINTS order: AK45 1-4 first
 
 
-class LowerPath:
-    """The targets of the last run played backward to the hanging pose: from where the arm is, along the same polyline in
-    joint space, every joint at or below its lowering speed. Time spent holding still on the way up costs nothing."""
+def _waypoint(p):
+    """A trail entry: joint targets, or (targets, speed scale), or (None, seconds to wait)."""
+    if isinstance(p, tuple):
+        return (None, float(p[1])) if p[0] is None else (np.asarray(p[0], float), float(p[1]))
+    return np.asarray(p, float), 1.0
 
-    def __init__(self, trail, q_now):
+
+class LowerPath:
+    """Waypoints from where the arm is, along the polyline in joint space, every joint at or below its lowering speed (times
+    the waypoint's scale). LowerPath(trail, q): the targets of the last run played backward to the hanging pose; time spent
+    holding still on the way up costs nothing. LowerPath.along(plan, q): a plan (jax_policy.place) in its own order."""
+
+    def __init__(self, trail, q_now, points=None):
         self.q = np.asarray(q_now, float).copy()
-        self.points = [np.asarray(p, float) for p in reversed(trail)] + [np.zeros(14)]
+        self.points = [_waypoint(p) for p in (points if points is not None else [*reversed(trail), np.zeros(14)])]
         self.k = 0
+        self.waited = 0.0
+
+    @classmethod
+    def along(cls, plan, q_now):
+        return cls([], q_now, points=plan)
 
     @property
     def finished(self) -> bool:
@@ -318,11 +331,18 @@ class LowerPath:
 
     def step(self) -> np.ndarray:
         left = DT
-        while left > 0.0 and not self.finished:
-            d = self.points[self.k] - self.q
-            need = float(np.max(np.abs(d) / _LOWER_RATE))
+        while left > 1e-12 and not self.finished:
+            p, v = self.points[self.k]
+            if p is None:
+                self.waited += left
+                left = 0.0
+                if self.waited >= v - 1e-9:
+                    self.waited, self.k = 0.0, self.k + 1
+                break
+            d = p - self.q
+            need = float(np.max(np.abs(d) / (_LOWER_RATE * v)))
             if need <= left:
-                self.q = self.points[self.k].copy()
+                self.q = p.copy()
                 left -= need
                 self.k += 1
             else:
@@ -331,7 +351,7 @@ class LowerPath:
         return self.q.copy()
 
     def rest(self):
-        """The way still to go, as a trail (hanging pose first): a lowering stopped half way can go on."""
+        """The way still to go, as a trail (its end first): a motion stopped half way can go on."""
         return list(reversed(self.points[self.k:])) + [self.q.copy()]
 
 
@@ -343,7 +363,7 @@ def lower_start_problem(joint_q, trail):
     if missing:
         return f"joint state missing for {missing}"
     far = [f"{j} {math.degrees(joint_q[j]):+.1f} deg (left at {math.degrees(v):+.1f})"
-           for j, v in zip(JOINTS, trail[-1]) if abs(joint_q[j] - v) > LOWER_START_MAX_RAD]
+           for j, v in zip(JOINTS, _waypoint(trail[-1])[0]) if abs(joint_q[j] - v) > LOWER_START_MAX_RAD]
     if far:
         return "the arm is not where the last run left it: " + ", ".join(far) + "; hold the arm and release it"
     return None

@@ -68,6 +68,8 @@ button.b.busy { box-shadow:inset 0 0 0 2px var(--warn); }
 .tab-h input.off { border-color:var(--warn); } .tab-h input:invalid { border-color:var(--bad); color:var(--bad); }
 .seen { border:0; background:transparent; color:var(--blue); font:inherit; font-size:12px; text-align:right; cursor:pointer; padding:0 4px; }
 .seen[hidden] { display:none; }
+.manual.no-yaw > label { display:none; }
+#target-open.on { box-shadow:inset 0 0 0 2px #ff9f0a; }
 #place-open.on { box-shadow:inset 0 0 0 2px var(--blue); }
 .manual .reach { grid-column:1 / -1; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
 .manual .reach canvas { width:100%; height:auto; border-radius:4px; background:#0f1113; cursor:pointer; touch-action:manipulation; }

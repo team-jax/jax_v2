@@ -36,8 +36,8 @@ open("/tmp/.xauth", "wb").write(out)
 raise SystemExit(0 if out else 1)
 PY
   fi
-  (cd /tmp; FASTRTPS_DEFAULT_PROFILES_FILE=$SHM MUJOCO_GL=egl exec ros2 run jax_sim sim_node --ros-args \
-     -p can_interface:=vcan0 -p table_d_m:=$D -p render_hz:=${RENDER_HZ:-10}.0 -p viewer:=$W -p visible_cube:=true > $LOG/sim.log 2>&1) &
+  (cd /tmp; FASTRTPS_DEFAULT_PROFILES_FILE=$SHM MUJOCO_GL=egl LP_NUM_THREADS=${LP_NUM_THREADS:-2} exec nice -n 5 ros2 run jax_sim sim_node --ros-args \
+     -p can_interface:=vcan0 -p table_d_m:=$D -p render_hz:=${RENDER_HZ:-8}.0 -p viewer:=$W -p visible_cube:=true > $LOG/sim.log 2>&1) &
   ros2 launch jax_bringup sim.launch.py > $LOG/stack.log 2>&1 &
   echo "[jax] 시뮬 (책상 ${TABLE_CM:-47.25} cm). 잠시 뒤 http://localhost:${HOST_PORT:-8080}"
   FASTRTPS_DEFAULT_PROFILES_FILE=$SHM exec $WEB --ros-args -p manage_stack:=false

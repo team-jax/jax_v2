@@ -313,3 +313,12 @@ def test_place_puts_the_cube_in_sim_only(g):
         assert not g.check(dict({"cmd": "place", "dx": 0.0, "dy": 0.0, "yaw": 0.0}, **bad), "SIM", "a", T0).ok, bad
     grasp(g)
     assert not g.check({"cmd": "place", "dx": 0, "dy": 0, "yaw": 0}, "SIM", "b", T0).ok
+
+
+def test_put_is_a_run_with_a_target(g):
+    d = g.check({"cmd": "put", "dx": -0.02, "dy": 0.06}, "REAL", "a", T0)
+    assert d.ok and d.action == "put" and d.args["source"] == "place" and (d.args["dx"], d.args["dy"]) == (-0.02, 0.06)
+    assert not g.check({"cmd": "put", "dx": 0, "dy": 0}, "REAL", "b", T0).ok                   # one run at a time
+    g.grasp_ended()
+    for bad in ({"dx": 0.5, "dy": 0}, {"dx": "0", "dy": 0}, {"dx": 0}):
+        assert not g.check(dict({"cmd": "put"}, **bad), "REAL", "a", T0).ok, bad

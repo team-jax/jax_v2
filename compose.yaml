@@ -27,7 +27,7 @@ services:
       TABLE_CM: ${TABLE_CM:-47.25}     # 어깨축~책상 윗면(cm): 바닥 73 cm 책상 = 47.75
       VIEWER: ${VIEWER:-0}             # 1: MuJoCo 창도 띄운다(화면이 있을 때, CPU 많이 씀)
       DISPLAY: ${DISPLAY:-}
-      RENDER_HZ: ${RENDER_HZ:-10}      # 카메라 영상(GPU 없으면 CPU 로 그린다; GPU: docker/gpu.yaml)
+      RENDER_HZ: ${RENDER_HZ:-8}      # 카메라 영상(GPU 없으면 CPU 로 그린다; GPU: docker/gpu.yaml)
     volumes:
       - .:/ws
       - build:/build

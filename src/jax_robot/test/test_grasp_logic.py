@@ -452,3 +452,24 @@ def test_hand_clearance_of_a_goal():
     for v in (-0.001, 0.011, float("nan")):
         with pytest.raises(GraspError, match="hand clearance"):
             hand_up(v)
+
+
+def test_a_plan_is_walked_in_its_own_order_at_its_own_speed_with_waits():
+    a, b = np.zeros(14), np.r_[np.zeros(7), np.radians(20.0), np.zeros(6)]
+    p = LowerPath.along([(b, 0.5), (None, 0.5), (a, 1.0)], a)
+    seen = [a]
+    while not p.finished:
+        seen.append(p.step())
+        assert len(seen) < 500
+    v = np.abs(np.diff(seen, axis=0)).max(axis=1) / DT
+    up = int(np.argmax([q[7] for q in seen]))
+    assert v[:up].max() <= 0.5 * LOWER_SERVO_RAD_S + 1e-6 and v.max() <= LOWER_SERVO_RAD_S + 1e-6
+    assert sum(x < 1e-9 for x in v) == pytest.approx(30, abs=1) and np.allclose(seen[-1], a)
+    p = LowerPath.along([(b, 0.5), (None, 0.5), (a, 1.0)], a)           # stopped half way: goes on, then ends hanging
+    for _ in range(10):
+        q = p.step()
+    again = LowerPath(p.rest(), q)
+    peak = 0.0
+    while not again.finished:
+        peak = max(peak, again.step()[7])
+    assert peak == pytest.approx(b[7]) and np.allclose(again.q, 0.0)

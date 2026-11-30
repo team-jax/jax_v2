@@ -6,7 +6,9 @@
 #               + (dx_m, dy_m), yaw yaw_deg; no measurement during the grasp
 #   "lower"     no grasp: the arm goes back the way the last run came, to the hanging pose (a held cube is put down where
 #               it was picked up); clears a STOP. Success = stage "done".
-# dx_m, dy_m, yaw_deg are used only by "manual".
+#   "place"     no grasp: puts the held cube (a finished grasp) down at the reference + (dx_m, dy_m), then the arm goes to the
+#               hanging pose (jax_policy.place). Refused before moving when the cell is out of reach.
+# dx_m, dy_m are used only by "manual" and "place", yaw_deg only by "manual".
 string cube_source
 float64 dx_m
 float64 dy_m

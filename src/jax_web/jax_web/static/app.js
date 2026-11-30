@@ -68,20 +68,41 @@ function send(cmd) {
 // ------------------------------------------------------------------ buttons
 $('stop').addEventListener('click', () => send({ cmd: 'stop' }));
 $('reset').addEventListener('click', () => send({ cmd: 'reset' }));
-// simulator only: the map puts the cube where it is pressed (the robot stays as it is)
-let placing = false;
-function setPlacing(v) {
-  placing = v;
-  $('place-open').classList.toggle('on', v);
+// the map has one job at a time: '' the manual grasp's cube | 'cube' put the simulator's cube there | 'target' where to
+// put the held cube down
+let mapFor = '', target = null;
+const HINT = { '': '칸을 누르세요', cube: '칸을 누르면 큐브를 거기에 놓습니다', target: '칸을 누르면 놓을 곳이 됩니다' };
+function setMap(v) {
+  mapFor = v;
+  $('place-open').classList.toggle('on', v === 'cube');
+  $('target-open').classList.toggle('on', v === 'target');
   $('manual').hidden = !v && source !== 'manual';
-  $('reach-hint').textContent = v ? '칸을 누르면 큐브를 거기에 놓습니다 · 위 = 로봇에서 먼 쪽' : '칸을 누르세요 · 위 = 로봇에서 먼 쪽';
+  $('manual').classList.toggle('no-yaw', v === 'target');
+  $('reach-hint').textContent = HINT[v] + ' · 위 = 로봇에서 먼 쪽';
   if (v) checkReach();
 }
+function setTarget(t) {
+  target = t;
+  $('target-open').textContent = t ? `${num(t.dx, 2)}, ${num(t.dy, 2)} ✕` : '놓을 곳';
+  $('grasp').textContent = t ? '잡아서 놓기' : '잡기';
+  view3d.setTarget(t && targetBase());
+  drawReach();
+}
+const tableDz = () => (47.25 - (parseFloat($('table-cm').value) || 47.25)) / 100;
+// document frame -> base_link: base x = 0.01 - y, base y = x
+const targetBase = () => [0.01 - (0.26 + target.dy), -0.285 + target.dx, 0.765 + tableDz()];
 function place() {
-  if (!placing || (st && st.mode !== 'SIM')) return;
+  if (mapFor !== 'cube' || (st && st.mode !== 'SIM')) return;
   send({ cmd: 'place', dx: parseFloat($('dx').value) || 0, dy: parseFloat($('dy').value) || 0, yaw: parseFloat($('yaw').value) || 0 });
 }
-$('place-open').addEventListener('click', () => setPlacing(!placing));
+$('place-open').addEventListener('click', () => setMap(mapFor === 'cube' ? '' : 'cube'));
+$('target-open').addEventListener('click', () => {            // pressed with a target and the map shut: forget it
+  if (target && mapFor !== 'target') setTarget(null);
+  else setMap(mapFor === 'target' ? '' : 'target');
+});
+function put() { if (target) send({ cmd: 'put', dx: target.dx, dy: target.dy }); }
+$('put').addEventListener('click', put);
+let thenPut = false;                      // "잡아서 놓기": the put follows a successful grasp
 for (const k of ['dx', 'dy', 'yaw']) $(k).addEventListener('change', place);
 $('init').addEventListener('click', () => send(initCmd()));      // skip_table: the control page's checkbox
 
@@ -93,6 +114,7 @@ function tableChanged() {
   tableIn.classList.toggle('off', v !== TABLE_CM);
   try { localStorage.setItem('jax_table_cm', tableIn.value); } catch (e) { /* private mode */ }
   if (tableIn.checkValidity() && Number.isFinite(v)) view3d.setTable((TABLE_CM - v) / 100);
+  if (target) view3d.setTarget(targetBase());
 }
 tableIn.addEventListener('input', tableChanged);
 const upIn = $('hand-up');                // the hand this much higher over the table than the model puts it
@@ -122,6 +144,7 @@ $('grasp').addEventListener('click', () => {
       return;
     }
   }
+  thenPut = !!target;
   send(cmd);
 });
 
@@ -145,6 +168,10 @@ function drawReach(hover) {
     const r = cellRect(g, W, H, hover.i, hover.j);
     c.strokeStyle = '#fff'; c.lineWidth = 2; c.strokeRect(r.x + 1, r.y + 1, r.w - 3, r.h - 3);
   }
+  if (target) {
+    const q = offsetToPixel(g, W, H, target.dx, target.dy);
+    c.strokeStyle = '#ff9f0a'; c.lineWidth = 5; c.strokeRect(q.x - 12, q.y - 12, 24, 24);
+  }
   const p = offsetToPixel(g, W, H, dx, dy);
   c.fillStyle = reach.ok === false ? '#ff453a' : '#fff';
   c.beginPath(); c.arc(p.x, p.y, 5, 0, 2 * Math.PI); c.fill();
@@ -165,6 +192,7 @@ $('reach-map').addEventListener('click', (e) => {
     $('reach-ok').className = 'bad';
     return;
   }
+  if (mapFor === 'target') { setTarget({ dx: cell.dx, dy: cell.dy }); setMap(''); return; }
   $('dx').value = cell.dx; $('dy').value = cell.dy;
   checkReach();
   place();
@@ -201,11 +229,11 @@ try { setTab(sessionStorage.getItem('jax_tab') || 'main'); } catch (e) { setTab(
 function setSource(v) {
   source = v;
   for (const el of $('source').children) el.classList.toggle('on', el.dataset.v === v);
-  $('manual').hidden = v !== 'manual' && !placing;
+  $('manual').hidden = v !== 'manual' && !mapFor;
 }
 
 function showReply(m) {
-  if (m.cmd === 'grasp_result') { busy.delete('grasp'); busy.delete('lower'); }
+  if (m.cmd === 'grasp_result') { busy.delete('grasp'); busy.delete('lower'); busy.delete('put'); if (thenPut && m.ok) { thenPut = false; setTimeout(put, 300); } else thenPut = false; }
   else busy.delete(m.cmd);
   if (m.cmd === 'init' || m.cmd === 'grasp_result') tableSeen(m.message);
   const el = $('reply');
@@ -244,7 +272,7 @@ function render(s) {
   const real = s.mode !== 'SIM';
   document.body.classList.toggle('real', real);
   if (real && source === 'sim_truth') setSource('vision');
-  if (real && placing) setPlacing(false);
+  if (real && mapFor === 'cube') setMap('');
   const mode = $('d-mode');
   mode.querySelector('span').textContent = s.mode;
   dot(mode, real ? 'warn' : 'ok');
@@ -279,15 +307,17 @@ function render(s) {
   strip.className = stm.lost ? '' : 'warn';
   strip.textContent = stm.lost ? 'STM 응답 없음 — 손은 화면과 다를 수 있습니다' + (stm.was_lost ? ' (STM 을 리셋하세요)' : '')
     : stm.was_lost ? 'STM 이 다시 응답합니다 — 손이 움직일 수 있으니 치우고 Init (팔만 끄기)' : '';
-  const graspBusy = g.running || busy.has('grasp') || busy.has('lower');
+  const graspBusy = g.running || busy.has('grasp') || busy.has('lower') || busy.has('put');
   $('init').disabled = graspBusy || busy.has('init');
   $('reset').disabled = graspBusy || busy.has('reset');
   $('place-open').disabled = graspBusy;
+  $('target-open').disabled = graspBusy;
+  $('put').disabled = graspBusy || !target || s.stale.can || !can.armed;
   $('grasp').disabled = graspBusy;
   $('cancel').disabled = !graspBusy;
   $('lower').disabled = graspBusy || s.stale.can || !can.armed;
   $('release').disabled = graspBusy || s.stale.can || !can.armed;
-  for (const id of ['init', 'reset', 'grasp', 'cancel', 'lower', 'release']) $(id).classList.toggle('busy', busy.has(id));
+  for (const id of ['init', 'reset', 'grasp', 'cancel', 'lower', 'release', 'put']) $(id).classList.toggle('busy', busy.has(id));
 
   // stage bar: raise settle push grasp return done
   const segs = $('stage').children;
@@ -380,6 +410,7 @@ function drawOverlay(s) {
   let out = '';
   if (s.cube.valid && s.cube.base) out += poly(topFace(s.cube.base, yawQuat(s.cube.yaw), half), 'var(--ok)');
   if (s.cube_used) out += poly(topFace(s.cube_used.p, s.cube_used.q, half), '#ff9a2e');
+  if (target) out += poly(topFace(targetBase(), yawQuat(0), half), '#ff9f0a');
   svg.innerHTML = out;
 }
 
